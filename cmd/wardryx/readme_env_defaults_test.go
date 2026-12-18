@@ -78,7 +78,7 @@ func codeDefaults(t *testing.T) map[string]string {
 		"WARDRYX_AGENT_TOKEN_JWKS_FILE":                   cfg.AgentTokenJWKSFile,
 		"WARDRYX_AGENT_TOKEN_AUDIENCES":                   cfg.AgentTokenAudiences,
 		"WARDRYX_AGENT_TOKEN_REVOCATION_URL":              cfg.AgentTokenRevocationURL,
-		"WARDRYX_AGENT_TOKEN_REVOCATION_INTERVAL_SECONDS": strconv.Itoa(int(agentTokenPollEvery / time.Second)),
+		"WARDRYX_AGENT_TOKEN_REVOCATION_INTERVAL_SECONDS": strconv.Itoa(int(defaultRevocationPollEvery / time.Second)),
 		"WARDRYX_AGENT_TOKEN_DOOR_ORIGINS":                cfg.AgentTokenDoorOrigins,
 		"WARDRYX_AGENT_TOKEN_REQUIRE_PROOF":               cfg.AgentTokenRequireProof,
 		"WARDRYX_AGENT_TOKEN_PROOF_MAX_AGE_SECONDS":       orDefault(cfg.AgentTokenProofMaxAgeSeconds, strconv.Itoa(int(agenttoken.DefaultProofAge/time.Second))),

@@ -261,10 +261,16 @@ func (v *Verifier) Load(ctx context.Context) error {
 	return nil
 }
 
-// Refresh polls every source once. A source that fails keeps what it had, and
-// the errors are joined; a key set that is malformed is refused whole, as a
-// whole set, never partly installed.
+// Refresh polls every source once: the key set and the revocation list. A source
+// that fails keeps what it had, and the errors are joined.
 func (v *Verifier) Refresh(ctx context.Context) error {
+	return errors.Join(v.RefreshKeys(ctx), v.RefreshRevocations(ctx))
+}
+
+// RefreshKeys polls the key set sources once. A source that fails keeps what it
+// had; a key set that is malformed is refused whole, as a whole set, never
+// partly installed.
+func (v *Verifier) RefreshKeys(ctx context.Context) error {
 	var errs []error
 	if v.cfg.JWKSURL != "" {
 		set, err := v.fetchURL(ctx)
@@ -289,43 +295,66 @@ func (v *Verifier) Refresh(ctx context.Context) error {
 	if err := v.install(); err != nil {
 		errs = append(errs, err)
 	}
-	if v.revs != nil {
-		if err := v.revs.Refresh(ctx, v.client, v.cfg.RevocationURL, time.Now()); err != nil {
-			errs = append(errs, fmt.Errorf("the revocation list: %w", err))
-		}
-	}
 	return errors.Join(errs...)
 }
 
-// RefreshKeys polls the key set sources once. SCAFFOLD.
-func (v *Verifier) RefreshKeys(ctx context.Context) error { return v.Refresh(ctx) }
-
-// RefreshRevocations polls the revocation list once. SCAFFOLD.
-func (v *Verifier) RefreshRevocations(context.Context) error { return nil }
-
-// RunKeys polls the key set every interval until ctx ends. SCAFFOLD.
-func (v *Verifier) RunKeys(ctx context.Context, every time.Duration, report func(error)) {
-	v.Run(ctx, every, report)
+// RefreshRevocations polls the revocation list once, and does nothing when none
+// is configured. A failed poll keeps the list held.
+func (v *Verifier) RefreshRevocations(ctx context.Context) error {
+	if v.revs == nil {
+		return nil
+	}
+	if err := v.revs.Refresh(ctx, v.client, v.cfg.RevocationURL, time.Now()); err != nil {
+		return fmt.Errorf("the revocation list: %w", err)
+	}
+	return nil
 }
 
-// RunRevocations polls the revocation list every interval until ctx ends. SCAFFOLD.
-func (v *Verifier) RunRevocations(context.Context, time.Duration, func(error)) {}
-
-// Run refreshes the sources every interval until ctx ends, and reports each
+// Run refreshes every source every interval until ctx ends, and reports each
 // failed refresh once. A failed refresh keeps the sources it had.
 func (v *Verifier) Run(ctx context.Context, every time.Duration, report func(error)) {
-	t := time.NewTicker(every)
-	defer t.Stop()
+	v.loop(ctx, every, v.Refresh, report)
+}
+
+// RunKeys refreshes the key set every interval until ctx ends. The revocation
+// list has its own loop, RunRevocations, so the two keep their own pace.
+func (v *Verifier) RunKeys(ctx context.Context, every time.Duration, report func(error)) {
+	v.loop(ctx, every, v.RefreshKeys, report)
+}
+
+// RunRevocations refreshes the revocation list every interval until ctx ends.
+// It returns at once when no list is configured. The interval is the longest a
+// revocation waits to be seen here, and must leave at least two polls inside
+// the list's max age (delegation.DefaultRevocationMaxAge), or one lost poll
+// would fail every token closed.
+func (v *Verifier) RunRevocations(ctx context.Context, every time.Duration, report func(error)) {
+	if v.revs == nil {
+		return
+	}
+	v.loop(ctx, every, v.RefreshRevocations, report)
+}
+
+func (v *Verifier) loop(ctx context.Context, every time.Duration, refresh func(context.Context) error, report func(error)) {
+	tick, stop := v.ticker(every)
+	defer stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
-			if err := v.Refresh(ctx); err != nil && report != nil {
+		case <-tick:
+			if err := refresh(ctx); err != nil && report != nil {
 				report(err)
 			}
 		}
 	}
+}
+
+func (v *Verifier) ticker(every time.Duration) (<-chan time.Time, func()) {
+	if v.newTicker != nil {
+		return v.newTicker(every)
+	}
+	t := time.NewTicker(every)
+	return t.C, t.Stop
 }
 
 // CheckProof checks the DPoP proof that accompanies a verified token. The proof

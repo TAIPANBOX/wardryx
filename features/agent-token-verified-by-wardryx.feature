@@ -206,3 +206,21 @@ Feature: wardryx verifies the agent's own token before it trusts who the agent i
     When the new proof is checked
     Then the new proof is accepted and the record holds only the proof still inside its window
     # -> internal/agenttoken:TestAProofIsForgottenOnceItsWindowHasClosed
+
+  Scenario: The revocation list is polled every 3 seconds on its own loop
+    Given a verifier with a key set URL and a revocation list URL
+    When the revocation loop ticks
+    Then the revocation list is fetched and the key set is not
+    # -> internal/agenttoken:TestARevocationTickFetchesTheListAndNotTheKeySet
+
+  Scenario: A token revoked between two ticks is refused at the next tick
+    Given a token that verified
+    When it appears on the revocation list and the loop ticks
+    Then the token is refused
+    # -> internal/agenttoken:TestARevokedTokenIsRefusedAtTheNextRevocationTick
+
+  Scenario: A revocation interval outside 1 to 30 seconds refuses the start
+    Given WARDRYX_AGENT_TOKEN_REVOCATION_INTERVAL_SECONDS is 0, negative, over 30, or not a number
+    When the process starts
+    Then it refuses to start
+    # -> cmd/wardryx:TestARevocationIntervalOutsideOneToThirtyRefusesTheStart
