@@ -9,14 +9,42 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TAIPANBOX/agent-stack-go/v2/delegation"
 	"github.com/TAIPANBOX/wardryx/internal/agenttoken"
 	"github.com/TAIPANBOX/wardryx/internal/config"
 )
 
-// agentTokenPollEvery is how often the agent-token key set and revocation list
-// are polled. The revocation cache's own age limit is one minute, so a poll
-// every 30 seconds keeps a fetched list inside it.
-const agentTokenPollEvery = 30 * time.Second
+// keySetPollEvery is how often the agent-token key set is polled. Keys rotate
+// on a scale of hours, so thirty seconds is plenty.
+const keySetPollEvery = 30 * time.Second
+
+// defaultRevocationPollEvery is how often the revocation list is polled when
+// WARDRYX_AGENT_TOKEN_REVOCATION_INTERVAL_SECONDS is unset. It is the longest a
+// revocation waits to be seen here, plus the fetch itself.
+const defaultRevocationPollEvery = 3 * time.Second
+
+// maxRevocationPollEvery is the slowest poll the setting allows: half the list's
+// max age, so at least two polls land inside it. A list older than
+// delegation.DefaultRevocationMaxAge fails closed (every token is refused), and
+// with a poll slower than half of it one lost poll would do that.
+const maxRevocationPollEvery = delegation.DefaultRevocationMaxAge / 2
+
+// revocationPollEvery reads WARDRYX_AGENT_TOKEN_REVOCATION_INTERVAL_SECONDS: unset
+// is the default, otherwise a whole number of seconds from 1 up to the cap. The
+// number is compared before it becomes a duration, so a huge one cannot overflow
+// into a small or negative interval.
+func revocationPollEvery(raw string) (time.Duration, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return defaultRevocationPollEvery, nil
+	}
+	limit := int64(maxRevocationPollEvery / time.Second)
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 1 || n > limit {
+		return 0, fmt.Errorf("WARDRYX_AGENT_TOKEN_REVOCATION_INTERVAL_SECONDS must be a whole number from 1 to %d, not %q", limit, raw)
+	}
+	return time.Duration(n) * time.Second, nil
+}
 
 // proofPurgeEvery is how often the shared proof record is purged. A row lives ten
 // minutes or more, so a minute leaves the table within a tenth of its size.
@@ -32,7 +60,7 @@ func buildAgentTokens(cfg config.Config, record agenttoken.ProofRecord) (*agentt
 	others := cfg.AgentTokenJWKSURL != "" || cfg.AgentTokenJWKSFile != "" ||
 		cfg.AgentTokenAudiences != "" || cfg.AgentTokenRevocationURL != "" ||
 		cfg.AgentTokenDoorOrigins != "" || cfg.AgentTokenRequireProof != "" ||
-		cfg.AgentTokenProofMaxAgeSeconds != ""
+		cfg.AgentTokenProofMaxAgeSeconds != "" || cfg.AgentTokenRevocationIntervalSeconds != ""
 	if strings.TrimSpace(cfg.AgentTokenIssuer) == "" {
 		if others {
 			return nil, nil, nil, errors.New("WARDRYX_AGENT_TOKEN_* names a setting but WARDRYX_AGENT_TOKEN_ISSUER is not set: set the issuer or unset the rest")
@@ -61,6 +89,14 @@ func buildAgentTokens(cfg config.Config, record agenttoken.ProofRecord) (*agentt
 		maxAge = time.Duration(n) * time.Second
 	}
 
+	pollRevocations, err := revocationPollEvery(cfg.AgentTokenRevocationIntervalSeconds)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if strings.TrimSpace(cfg.AgentTokenRevocationIntervalSeconds) != "" && strings.TrimSpace(cfg.AgentTokenRevocationURL) == "" {
+		return nil, nil, nil, errors.New("WARDRYX_AGENT_TOKEN_REVOCATION_INTERVAL_SECONDS is set but WARDRYX_AGENT_TOKEN_REVOCATION_URL is not: there is no list to poll")
+	}
+
 	v, err := agenttoken.New(agenttoken.Config{
 		Issuer:        cfg.AgentTokenIssuer,
 		Audiences:     strings.Split(cfg.AgentTokenAudiences, ","),
@@ -82,7 +118,8 @@ func buildAgentTokens(cfg config.Config, record agenttoken.ProofRecord) (*agentt
 		go v.RunProofPurge(ctx, proofPurgeEvery, func(err error) {
 			fmt.Fprintf(os.Stderr, "wardryx: the shared DPoP proof record was not purged, so its old rows wait for the next purge: %v\n", err)
 		})
-		v.Run(ctx, agentTokenPollEvery, report)
+		go v.RunRevocations(ctx, pollRevocations, report)
+		v.RunKeys(ctx, keySetPollEvery, report)
 	}
 	return v, run, warnings, nil
 }

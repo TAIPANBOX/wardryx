@@ -114,6 +114,9 @@ type Config struct {
 	AgentTokenAudiences string
 	// AgentTokenRevocationURL is WARDRYX_AGENT_TOKEN_REVOCATION_URL, optional.
 	AgentTokenRevocationURL string
+	// AgentTokenRevocationIntervalSeconds is WARDRYX_AGENT_TOKEN_REVOCATION_INTERVAL_SECONDS:
+	// how often the revocation list is polled. Unset is 3; the cmd layer checks the rest.
+	AgentTokenRevocationIntervalSeconds string
 	// AgentTokenDoorOrigins is WARDRYX_AGENT_TOKEN_DOOR_ORIGINS, a comma list of the
 	// scheme://host:port origins whose DPoP proofs are accepted. Required with the issuer.
 	AgentTokenDoorOrigins string
@@ -157,38 +160,39 @@ type Config struct {
 // result through as a value.
 func FromEnv() Config {
 	return Config{
-		Addr:                         os.Getenv("WARDRYX_ADDR"),
-		Keys:                         os.Getenv("WARDRYX_KEYS"),
-		AllowDevkey:                  parseBool(os.Getenv("WARDRYX_ALLOW_DEVKEY")),
-		DB:                           os.Getenv("WARDRYX_DB"),
-		Policy:                       os.Getenv("WARDRYX_POLICY"),
-		EventsPath:                   os.Getenv("WARDRYX_EVENTS_PATH"),
-		PolicyArchive:                os.Getenv("WARDRYX_POLICY_ARCHIVE"),
-		ApprovalSecret:               os.Getenv("WARDRYX_APPROVAL_SECRET"),
-		ApprovalSingleUse:            parseBoolClosed(os.Getenv("WARDRYX_APPROVAL_SINGLE_USE")),
-		ApprovalUnanswered:           parseDuration(os.Getenv("WARDRYX_APPROVAL_UNANSWERED_AFTER")),
-		OTLPEndpoint:                 os.Getenv("WARDRYX_OTLP_ENDPOINT"),
-		RecordFailMode:               recordFailMode(os.Getenv("WARDRYX_RECORD_FAILMODE")),
-		ApprovalSigner:               os.Getenv("WARDRYX_APPROVAL_SIGNER"),
-		KeyryxURL:                    os.Getenv("WARDRYX_KEYRYX_URL"),
-		KeyryxCredentialFile:         os.Getenv("WARDRYX_KEYRYX_CREDENTIAL_FILE"),
-		AgentTokenIssuer:             os.Getenv("WARDRYX_AGENT_TOKEN_ISSUER"),
-		ApproverJWKSFile:             os.Getenv("WARDRYX_APPROVER_JWKS"),
-		AllowKeyApprovals:            os.Getenv("WARDRYX_ALLOW_KEY_APPROVALS") == "1",
-		AgentTokenJWKSURL:            os.Getenv("WARDRYX_AGENT_TOKEN_JWKS_URL"),
-		AgentTokenJWKSFile:           os.Getenv("WARDRYX_AGENT_TOKEN_JWKS_FILE"),
-		AgentTokenAudiences:          os.Getenv("WARDRYX_AGENT_TOKEN_AUDIENCES"),
-		AgentTokenRevocationURL:      os.Getenv("WARDRYX_AGENT_TOKEN_REVOCATION_URL"),
-		AgentTokenDoorOrigins:        os.Getenv("WARDRYX_AGENT_TOKEN_DOOR_ORIGINS"),
-		AgentTokenRequireProof:       os.Getenv("WARDRYX_AGENT_TOKEN_REQUIRE_PROOF"),
-		AgentTokenProofMaxAgeSeconds: os.Getenv("WARDRYX_AGENT_TOKEN_PROOF_MAX_AGE_SECONDS"),
-		ApprovalV2Until:              os.Getenv("WARDRYX_APPROVAL_V2_UNTIL"),
-		SignalEvents:                 os.Getenv("WARDRYX_SIGNAL_EVENTS"),
-		SignalEventsMaxAge:           os.Getenv("WARDRYX_SIGNAL_EVENTS_MAX_AGE"),
-		PendingPerAgent:              os.Getenv("WARDRYX_PENDING_PER_AGENT"),
-		PreviewRecipient:             os.Getenv("WARDRYX_PREVIEW_RECIPIENT"),
-		PreviewTTL:                   os.Getenv("WARDRYX_PREVIEW_TTL"),
-		HoldTTL:                      os.Getenv("WARDRYX_HOLD_TTL"),
+		Addr:                                os.Getenv("WARDRYX_ADDR"),
+		Keys:                                os.Getenv("WARDRYX_KEYS"),
+		AllowDevkey:                         parseBool(os.Getenv("WARDRYX_ALLOW_DEVKEY")),
+		DB:                                  os.Getenv("WARDRYX_DB"),
+		Policy:                              os.Getenv("WARDRYX_POLICY"),
+		EventsPath:                          os.Getenv("WARDRYX_EVENTS_PATH"),
+		PolicyArchive:                       os.Getenv("WARDRYX_POLICY_ARCHIVE"),
+		ApprovalSecret:                      os.Getenv("WARDRYX_APPROVAL_SECRET"),
+		ApprovalSingleUse:                   parseBoolClosed(os.Getenv("WARDRYX_APPROVAL_SINGLE_USE")),
+		ApprovalUnanswered:                  parseDuration(os.Getenv("WARDRYX_APPROVAL_UNANSWERED_AFTER")),
+		OTLPEndpoint:                        os.Getenv("WARDRYX_OTLP_ENDPOINT"),
+		RecordFailMode:                      recordFailMode(os.Getenv("WARDRYX_RECORD_FAILMODE")),
+		ApprovalSigner:                      os.Getenv("WARDRYX_APPROVAL_SIGNER"),
+		KeyryxURL:                           os.Getenv("WARDRYX_KEYRYX_URL"),
+		KeyryxCredentialFile:                os.Getenv("WARDRYX_KEYRYX_CREDENTIAL_FILE"),
+		AgentTokenIssuer:                    os.Getenv("WARDRYX_AGENT_TOKEN_ISSUER"),
+		ApproverJWKSFile:                    os.Getenv("WARDRYX_APPROVER_JWKS"),
+		AllowKeyApprovals:                   os.Getenv("WARDRYX_ALLOW_KEY_APPROVALS") == "1",
+		AgentTokenJWKSURL:                   os.Getenv("WARDRYX_AGENT_TOKEN_JWKS_URL"),
+		AgentTokenJWKSFile:                  os.Getenv("WARDRYX_AGENT_TOKEN_JWKS_FILE"),
+		AgentTokenAudiences:                 os.Getenv("WARDRYX_AGENT_TOKEN_AUDIENCES"),
+		AgentTokenRevocationURL:             os.Getenv("WARDRYX_AGENT_TOKEN_REVOCATION_URL"),
+		AgentTokenDoorOrigins:               os.Getenv("WARDRYX_AGENT_TOKEN_DOOR_ORIGINS"),
+		AgentTokenRevocationIntervalSeconds: os.Getenv("WARDRYX_AGENT_TOKEN_REVOCATION_INTERVAL_SECONDS"),
+		AgentTokenRequireProof:              os.Getenv("WARDRYX_AGENT_TOKEN_REQUIRE_PROOF"),
+		AgentTokenProofMaxAgeSeconds:        os.Getenv("WARDRYX_AGENT_TOKEN_PROOF_MAX_AGE_SECONDS"),
+		ApprovalV2Until:                     os.Getenv("WARDRYX_APPROVAL_V2_UNTIL"),
+		SignalEvents:                        os.Getenv("WARDRYX_SIGNAL_EVENTS"),
+		SignalEventsMaxAge:                  os.Getenv("WARDRYX_SIGNAL_EVENTS_MAX_AGE"),
+		PendingPerAgent:                     os.Getenv("WARDRYX_PENDING_PER_AGENT"),
+		PreviewRecipient:                    os.Getenv("WARDRYX_PREVIEW_RECIPIENT"),
+		PreviewTTL:                          os.Getenv("WARDRYX_PREVIEW_TTL"),
+		HoldTTL:                             os.Getenv("WARDRYX_HOLD_TTL"),
 	}
 }
 

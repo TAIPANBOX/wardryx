@@ -156,3 +156,83 @@ func TestTheRecordGivenToBuildAgentTokensReachesTheVerifierAndIsPurged(t *testin
 		t.Fatal("the record was never purged: it did not reach the verifier, or the purge loop was not started")
 	}
 }
+
+// The revocation list is polled every three seconds unless the operator says
+// otherwise, and the setting takes a whole number of seconds from 1 to 30.
+func TestTheRevocationListIsPolledEveryThreeSecondsByDefault(t *testing.T) {
+	for _, raw := range []string{"", "  "} {
+		got, err := revocationPollEvery(raw)
+		if err != nil || got != 3*time.Second {
+			t.Errorf("revocationPollEvery(%q) = %v, %v; want 3s", raw, got, err)
+		}
+	}
+}
+
+func TestTheRevocationIntervalTakesWholeSecondsFromOneToThirty(t *testing.T) {
+	for raw, want := range map[string]time.Duration{"1": time.Second, "7": 7 * time.Second, " 30 ": 30 * time.Second} {
+		got, err := revocationPollEvery(raw)
+		if err != nil || got != want {
+			t.Errorf("revocationPollEvery(%q) = %v, %v; want %v", raw, got, err, want)
+		}
+	}
+}
+
+func TestARevocationIntervalOutsideOneToThirtyRefusesTheStart(t *testing.T) {
+	// Each value is compared as a number before it becomes a duration, so one
+	// that would overflow when multiplied is refused like any other.
+	for _, raw := range []string{"0", "-1", "31", "1.5", "3s", "soon", "9223372036854775807", "99999999999999999999"} {
+		if got, err := revocationPollEvery(raw); err == nil {
+			t.Errorf("revocationPollEvery(%q) = %v, want a refusal", raw, got)
+		}
+		cfg := config.Config{
+			AgentTokenIssuer:                    "https://vouchryx.example",
+			AgentTokenAudiences:                 "https://wardryx.example",
+			AgentTokenJWKSFile:                  writeKeyFile(t),
+			AgentTokenDoorOrigins:               "https://pep.example",
+			AgentTokenRevocationURL:             "https://vouchryx.example/revoked",
+			AgentTokenRevocationIntervalSeconds: raw,
+		}
+		if _, _, _, err := buildAgentTokens(cfg, nil); err == nil {
+			t.Errorf("WARDRYX_AGENT_TOKEN_REVOCATION_INTERVAL_SECONDS=%q was accepted at start, want a refusal", raw)
+		}
+	}
+}
+
+// A poll interval with no list to poll is a setting that does nothing, and a
+// setting that does nothing is how an operator believes a control is on.
+func TestARevocationIntervalWithNoRevocationURLRefusesTheStart(t *testing.T) {
+	cfg := config.Config{
+		AgentTokenIssuer:                    "https://vouchryx.example",
+		AgentTokenAudiences:                 "https://wardryx.example",
+		AgentTokenJWKSFile:                  writeKeyFile(t),
+		AgentTokenDoorOrigins:               "https://pep.example",
+		AgentTokenRevocationIntervalSeconds: "3",
+	}
+	if _, _, _, err := buildAgentTokens(cfg, nil); err == nil {
+		t.Fatal("an interval with no revocation URL was accepted")
+	}
+}
+
+func TestARevocationIntervalWithNoIssuerRefusesTheStart(t *testing.T) {
+	cfg := config.Config{AgentTokenRevocationIntervalSeconds: "3"}
+	if _, _, _, err := buildAgentTokens(cfg, nil); err == nil {
+		t.Fatal("an interval with no issuer was accepted, though every other WARDRYX_AGENT_TOKEN_* name is refused without one")
+	}
+}
+
+// How the interval relates to the list's age limit: a list older than
+// delegation.DefaultRevocationMaxAge fails closed, so the slowest allowed poll
+// must still land at least twice inside that age, or one lost poll would make
+// every token refuse. The default sits far inside it.
+func TestTheSlowestRevocationPollStillLandsTwiceInsideTheListsMaxAge(t *testing.T) {
+	slowest, err := revocationPollEvery("30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if 2*slowest > delegation.DefaultRevocationMaxAge {
+		t.Fatalf("a poll every %v lands once inside the list's %v max age, want at least twice", slowest, delegation.DefaultRevocationMaxAge)
+	}
+	if _, err := revocationPollEvery("31"); err == nil {
+		t.Fatal("the cap moved above what keeps two polls inside the max age")
+	}
+}

@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/wardryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/wardryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-957-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-969-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/status-deterministic%20PDP-2dd4bf.svg)
 
@@ -750,7 +750,8 @@ Every `WARDRYX_*` variable is read once at process startup (`internal/config`), 
 | `WARDRYX_AGENT_TOKEN_JWKS_URL` | (none) | (empty) | Where the key set for agent tokens is polled, an `http` or `https` URL (vouchryx publishes it). One of this and `WARDRYX_AGENT_TOKEN_JWKS_FILE` is required |
 | `WARDRYX_AGENT_TOKEN_JWKS_FILE` | (none) | (empty) | A file holding the key set for agent tokens, re-read on each refresh. Used with, or instead of, the URL |
 | `WARDRYX_AGENT_TOKEN_AUDIENCES` | (none) | (empty) | A comma-separated list of the audiences this wardryx accepts an agent token for. Required with the issuer |
-| `WARDRYX_AGENT_TOKEN_REVOCATION_URL` | (none) | (empty) | An `http` or `https` URL for the revocation list, polled every 30 seconds. With none, no token is revoked by a list |
+| `WARDRYX_AGENT_TOKEN_REVOCATION_URL` | (none) | (empty) | An `http` or `https` URL for the revocation list, polled every `WARDRYX_AGENT_TOKEN_REVOCATION_INTERVAL_SECONDS` seconds. With none, no token is revoked by a list |
+| `WARDRYX_AGENT_TOKEN_REVOCATION_INTERVAL_SECONDS` | (none) | `3` | How often the revocation list is polled, in whole seconds from 1 to 30. A revoked token is refused at the next poll, so this is the longest a revocation waits to take effect (a list older than a minute fails closed). Any other value refuses to start. The key set is polled every 30 seconds whatever this says |
 | `WARDRYX_AGENT_TOKEN_DOOR_ORIGINS` | (none) | (empty) | The `scheme://host:port` origins of the doors whose DPoP proofs are accepted, comma-separated. Required with the issuer: a proof's `htu` must name one of them |
 | `WARDRYX_AGENT_TOKEN_REQUIRE_PROOF` | (none) | (empty) | Unset requires a DPoP proof with every agent token (a missing proof is `403 agent_token_proof_required`); `0` turns that off, with a warning at startup |
 | `WARDRYX_AGENT_TOKEN_PROOF_MAX_AGE_SECONDS` | (none) | `60` | How far a DPoP proof's `iat` may sit from now, either way. From 1 to 300 |

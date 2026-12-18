@@ -107,6 +107,9 @@
           "WARDRYX_AGENT_TOKEN_REVOCATION_URL": {
             "required": false
           },
+          "WARDRYX_AGENT_TOKEN_REVOCATION_INTERVAL_SECONDS": {
+            "required": false
+          },
           "WARDRYX_AGENT_TOKEN_DOOR_ORIGINS": {
             "required": false
           },
