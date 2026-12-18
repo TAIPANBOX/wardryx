@@ -128,7 +128,10 @@ type Verifier struct {
 	cfg    Config
 	client *http.Client
 	revs   *delegation.Revocations // nil when no revocation list is configured
-	doors  map[string]bool         // the normalised door origins a proof may name
+	// newTicker is the clock of the poll loops; nil is the wall clock. A test
+	// hands in a ticker it ticks by hand.
+	newTicker func(time.Duration) (<-chan time.Time, func())
+	doors     map[string]bool // the normalised door origins a proof may name
 
 	// proofs is the record of accepted proofs in this process, proofKey to the
 	// unix second its window closes; proofCap bounds it. Both are read and written
@@ -293,6 +296,20 @@ func (v *Verifier) Refresh(ctx context.Context) error {
 	}
 	return errors.Join(errs...)
 }
+
+// RefreshKeys polls the key set sources once. SCAFFOLD.
+func (v *Verifier) RefreshKeys(ctx context.Context) error { return v.Refresh(ctx) }
+
+// RefreshRevocations polls the revocation list once. SCAFFOLD.
+func (v *Verifier) RefreshRevocations(context.Context) error { return nil }
+
+// RunKeys polls the key set every interval until ctx ends. SCAFFOLD.
+func (v *Verifier) RunKeys(ctx context.Context, every time.Duration, report func(error)) {
+	v.Run(ctx, every, report)
+}
+
+// RunRevocations polls the revocation list every interval until ctx ends. SCAFFOLD.
+func (v *Verifier) RunRevocations(context.Context, time.Duration, func(error)) {}
 
 // Run refreshes the sources every interval until ctx ends, and reports each
 // failed refresh once. A failed refresh keeps the sources it had.

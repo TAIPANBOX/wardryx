@@ -18,6 +18,9 @@ import (
 // every 30 seconds keeps a fetched list inside it.
 const agentTokenPollEvery = 30 * time.Second
 
+// revocationPollEvery reads WARDRYX_AGENT_TOKEN_REVOCATION_INTERVAL_SECONDS. SCAFFOLD.
+func revocationPollEvery(string) (time.Duration, error) { return agentTokenPollEvery, nil }
+
 // proofPurgeEvery is how often the shared proof record is purged. A row lives ten
 // minutes or more, so a minute leaves the table within a tenth of its size.
 const proofPurgeEvery = time.Minute
