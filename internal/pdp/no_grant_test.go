@@ -145,13 +145,70 @@ func TestAnAgentIDWithALineBreakDoesNotEscapeTheFloor(t *testing.T) {
 			}
 		}
 	}
-	// A policy that is not a floor keeps the glob it had, so a set with no floor
-	// answers such an id as it did.
-	e := signalEngine(t, policy.Policy{Name: "fleet", Target: "*", DenyTool: []string{floorTool}})
-	req := floorCall(floorTool)
-	req.AgentID = "agent://x/y\nz"
-	if got := e.Decide(req); got.Decision != Allow || got.Reason != "allowed: no policy targets agent agent://x/y\nz" {
-		t.Fatalf("with no floor an id with a line break is %s (%s), want what it was before the floor existed", got.Decision, got.Reason)
+}
+
+// TestEveryPolicyReachesAnAgentIDWithALineBreak: a target's "*" and "?" match any
+// character, so a rule on "*" is a rule on every agent, an id with a line break
+// in it included. Until 2026-12-22 only a floor's did, and such an id walked past
+// every deny_tool, ceiling and allow-list with "no policy targets agent".
+func TestEveryPolicyReachesAnAgentIDWithALineBreak(t *testing.T) {
+	const tool = "exec"
+	zero := 0.0
+	for _, target := range []string{"*", "agent://*", "agent://x/*", "agent://x/y?z"} {
+		for name, p := range map[string]policy.Policy{
+			"deny_tool":               {DenyTool: []string{tool}},
+			"allow_tool":              {AllowTool: []string{"other"}},
+			"allow_models":            {AllowModels: []string{"other"}},
+			"allow_domains":           {AllowDomains: []string{"other.example"}},
+			"max_steps":               {MaxSteps: 1},
+			"deny_above_usd":          {DenyAboveUSD: &zero},
+			"deny_if_unattested":      {DenyIfUnattested: true},
+			"deny_if_chain_unproven":  {DenyIfChainUnproven: true},
+			"require_root_principal":  {RequireRootPrincipal: "user://boss"},
+			"require_identity_source": {RequireIdentitySource: []string{policy.IdentitySourceAgentToken}},
+		} {
+			p.Name, p.Target = name, target
+			e := signalEngine(t, p)
+			req := DecideRequest{AgentID: "agent://x/y\nz", RunID: "r", ToolNames: []string{tool}, Model: "m", Domains: []string{"a.example"},
+				Steps: 1, EstCostUSD: 1, OnBehalfOf: []string{"user://a"}}
+			if got := e.Decide(req); got.Decision != Deny {
+				t.Errorf("%s on %s: an id with a line break is %s (%s), want deny", name, target, got.Decision, got.Reason)
+			}
+			if name == "deny_tool" || name == "allow_tool" {
+				if got := e.Filter(FilterRequest{AgentID: req.AgentID, ToolNames: []string{tool}}); len(got.Denied) != 1 {
+					t.Errorf("%s on %s: Filter offers the tool to an id with a line break: %+v", name, target, got)
+				}
+			}
+		}
+	}
+}
+
+// TestNoGrantReachesAnAgentIDWithALineBreak: the wider match narrows and never
+// widens. A grant lifts a hold, so an id nobody would write into a policy is
+// granted nothing, by any policy and in the offline posture alike.
+func TestNoGrantReachesAnAgentIDWithALineBreak(t *testing.T) {
+	const id = "agent://x/y\nz"
+	for name, grant := range map[string]policy.Policy{
+		"every tool":    grantOf("agent://x/*", "*"),
+		"this tool":     grantOf("agent://x/*", floorTool),
+		"an allow-list": {Name: "list", Target: "agent://x/*", AllowTool: []string{floorTool}},
+	} {
+		e := signalEngine(t, floorPolicy(), grant)
+		req := floorCall(floorTool)
+		req.AgentID = id
+		if got := e.Decide(req); got.Decision != Hold {
+			t.Errorf("%s: %s (%s), want a hold", name, got.Decision, got.Reason)
+		}
+		if got := e.Ungranted(req); len(got) != 1 {
+			t.Errorf("%s: Ungranted says %v, want the one tool", name, got)
+		}
+		if got := e.ToolPosture(id, ""); got.Floor == "" || got.All || len(got.Granted) != 0 {
+			t.Errorf("%s: the posture says %+v, want a floor and no grant", name, got)
+		}
+		req.AgentID = "agent://x/y"
+		if got := e.Decide(req); got.Decision != Allow {
+			t.Errorf("%s: control, a proper id: %s (%s), want allow", name, got.Decision, got.Reason)
+		}
 	}
 }
 
