@@ -349,8 +349,8 @@ func (e *Engine) SetPolicies(policies *policy.Set) {
 //  13. a matched policy's require_human_above_usd, exceeded by EstCostUSD,
 //     resolves to Hold, unless a valid ApprovalToken was presented (then
 //     Allow) or an *invalid* one was presented (then Deny). A valid token
-//     that names no call does not end the matter when rule 14 holds the call
-//     on an absent signal: rule 14 is then asked, and holds;
+//     that names no call counts as none when rule 14 would hold the call on an
+//     absent signal, and this rule holds;
 //  14. a matched policy's hold_if_signal, satisfied by one of req.Signals,
 //     or, under when_absent: hold, by a tool call that carries no signal of
 //     its name, resolves to Hold, unless a valid ApprovalToken was presented
@@ -364,7 +364,8 @@ func (e *Engine) SetPolicies(policies *policy.Set) {
 //     allow_tool or grant_tool, and by nothing else;
 //  16. otherwise, Allow.
 //
-// Rule 14 is the only rule a signal, or the absence of one, can reach. It runs
+// Rule 14 is the only rule a signal, or the absence of one, can reach, but for the
+// token rule 13 takes no longer when the signal never arrived (below). It runs
 // only once every deny rule and the cost gate have declined, so a signal can turn
 // an allow into a hold and can change nothing else. It never turns a deny into
 // anything, never replaces another rule's hold or its reason, and never allows.
@@ -382,8 +383,8 @@ func (e *Engine) SetPolicies(policies *policy.Set) {
 // would pass them and return Allow before rule 15 could see it. Rule 13 reads rule
 // 14 in the same respect, for the same reason: a token that names no call would
 // return Allow before rule 14 could hold a call whose signal never arrived. There
-// the call goes on to rule 14 rather than being denied, because the token is good
-// for the cost and a missing signal can only hold.
+// it holds where the floor denies: the token is good for the cost, and a missing
+// signal can only hold, while the floor's refusal here is invariant 46's choice.
 //
 // A deny from any rule wins outright: it short-circuits every later rule
 // and Decide never has to reconcile a deny against a later hold or allow.
@@ -546,15 +547,13 @@ func (e *Engine) Decide(req DecideRequest) DecideResponse {
 				verify = e.approvals.VerifyBoundToCall
 			}
 			verr := verify(req.ApprovalToken, req.AgentID, req.RunID, req.ToolNames, req.EstCostUSD, req.ToolCall.Digest())
-			if verr == nil && bySignal.callMustBeBound &&
-				e.approvals.VerifyBoundToCall(req.ApprovalToken, req.AgentID, req.RunID, req.ToolNames, req.EstCostUSD, req.ToolCall.Digest()) != nil {
-				// Good for the cost, and granted with no call in view: rule 14
-				// holds this call for a signal that never arrived, and says so.
-				resp.Decision = Hold
-				resp.Reason = bySignal.reason(req.ToolCall) + "; human approval required"
-				return resp
-			}
-			if verr == nil {
+			// Good for the cost, and granted with no call in view, where rule 14
+			// holds this call on a signal that never arrived: such a token counts
+			// as none, and this gate holds below with the sentence it always has,
+			// which is also the one a replay of the record reaches.
+			namesNoCall := verr == nil && bySignal.callMustBeBound &&
+				e.approvals.VerifyBoundToCall(req.ApprovalToken, req.AgentID, req.RunID, req.ToolNames, req.EstCostUSD, req.ToolCall.Digest()) != nil
+			if verr == nil && !namesNoCall {
 				resp.Decision = Allow
 				resp.Reason = fmt.Sprintf("estimated cost %s exceeds policy %q threshold %s; allowed via a valid approval_token", formatUSD(req.EstCostUSD), pol.Name, formatUSD(*pol.RequireHumanAboveUSD))
 				return resp
@@ -564,9 +563,11 @@ func (e *Engine) Decide(req DecideRequest) DecideResponse {
 			// outright rather than downgraded to Hold, so a stale or
 			// mismatched credential is never treated the same as simply
 			// not having approval yet (see the package doc comment).
-			resp.Decision = Deny
-			resp.Reason = fmt.Sprintf("estimated cost %s exceeds policy %q threshold %s; %s (%v)", formatUSD(req.EstCostUSD), pol.Name, formatUSD(*pol.RequireHumanAboveUSD), ReasonApprovalRefused, verr)
-			return resp
+			if verr != nil {
+				resp.Decision = Deny
+				resp.Reason = fmt.Sprintf("estimated cost %s exceeds policy %q threshold %s; %s (%v)", formatUSD(req.EstCostUSD), pol.Name, formatUSD(*pol.RequireHumanAboveUSD), ReasonApprovalRefused, verr)
+				return resp
+			}
 		}
 		resp.Decision = Hold
 		resp.Reason = fmt.Sprintf("estimated cost %s exceeds policy %q threshold %s; human approval required", formatUSD(req.EstCostUSD), pol.Name, formatUSD(*pol.RequireHumanAboveUSD))
@@ -574,9 +575,9 @@ func (e *Engine) Decide(req DecideRequest) DecideResponse {
 	}
 
 	if held, ok := heldBySignal(matched, req.Signals, req.ToolCall); ok {
-		// Reached only when no deny rule and no cost gate fired, so the cost
-		// gate's own behaviour, token branches included, is exactly what it
-		// was before signals existed.
+		// Reached only when no deny rule and no cost gate fired. The cost gate's
+		// own behaviour is what it was before signals existed, but for a token
+		// that names no call while a signal is absent (rule 13).
 		resp.ApprovalTokenRequired = true
 		why := held.reason(req.ToolCall)
 		// A hold on an absent signal is lifted only by a token bound to this

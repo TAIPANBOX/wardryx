@@ -78,7 +78,7 @@ type Policy struct {
 	// request that names no model (an egress or tool decision) is not restricted
 	// by it, the way allow_domains does not restrict a request that declares no
 	// domain. A blank entry is refused at load. See internal/pdp's Decide,
-	// rule 4.
+	// rule 9.
 	AllowModels []string `yaml:"allow_models,omitempty" json:"allow_models,omitempty"`
 	// AllowDomains lists network destinations the agent may reach. Enforced
 	// by internal/pdp's Decide against the request's declared Domains: any

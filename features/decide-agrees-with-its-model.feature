@@ -34,6 +34,14 @@ Feature: Every decision agrees with a second reading of the rules
     Then it is held for a person, as the same call is when it costs less
     And an approval of that very call lets it through
     # -> internal/pdp:TestACostApprovalDoesNotLiftAHoldOnAnAbsentSignal
+    # -> internal/pdp:TestAnyRuleHoldingOnAbsenceBindsTheToken
+
+  Scenario: The record of such a hold can be replayed, and its approval works once
+    Given a dear tool call held because its risk signal never arrived
+    When the record is replayed
+    Then the hold is reproduced
+    And the approval a person gives for that hold opens the call once
+    # -> internal/api:TestADearCallWithNoSignalIsHeldUntilThatCallIsApproved
 
   Scenario: A cost limit that is not a number stops the load with a sentence
     Given a policy file that writes a cost limit as .nan or .inf

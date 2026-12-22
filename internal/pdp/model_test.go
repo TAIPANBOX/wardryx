@@ -20,7 +20,7 @@ import (
 // A reference model of Decide (CLAUDE.md invariant 53).
 //
 // The model is written from the rules Decide documents, and shares no code with
-// it: it sits outside the package, reads the policies as they were written and
+// it that decides anything: it sits outside the package, reads the policies as they were written and
 // not as Compile normalized them, matches globs without a regular expression,
 // and knows what every approval token says because the generator minted it, not
 // because it decoded one. It asks every rule and picks the answer from the full
@@ -53,6 +53,8 @@ type modelVerdict struct {
 	holdKind  string
 	preview   bool
 	cacheable bool
+	// spared: held, by a token good for the cost and for no call.
+	spared bool
 }
 
 func modelGlob(pattern, s string, acrossLines bool) bool {
@@ -313,7 +315,8 @@ func modelDecide(written []policy.Policy, req pdp.DecideRequest, tok modelToken)
 			// A good approval of the cost, and not of this call. The signal
 			// that never arrived is still unanswered, and a missing signal
 			// holds: it never turns an approval into a refusal.
-			continue
+			out.spared = true
+			return answer(pdp.Hold, rule)
 		case rule == 13 && tok.presented:
 			return answer(pdp.Deny, rule)
 		default:
@@ -400,7 +403,7 @@ func (g modelGen) usd() *float64 {
 func (g modelGen) policy(i int) policy.Policy {
 	p := policy.Policy{
 		Name:   fmt.Sprintf("p%d", i),
-		Target: modelPick(g, "*", "agent://*", "agent://acme/*", "agent://acme/bot", "agent://acme/bo?", "agent://ac*/bot", "agent://other/*"),
+		Target: modelPick(g, "*", "agent://*", "agent://acme/*", "agent://acme/bot", "agent://acme/bo?", "agent://ac*/bot", "agent://acme/bot*", "agent://other/*"),
 		Org:    modelPick(g, "", "", "", "o1", "o2"),
 	}
 	// One to three fields each, so that no rule is always hidden behind an
@@ -451,15 +454,27 @@ func (g modelGen) policy(i int) policy.Policy {
 	return p
 }
 
+// gates is a cost threshold beside two signal rules, one of which holds on
+// absence, in either order: which rule is asked first must not matter.
+func (g modelGen) gates() []policy.Policy {
+	at, threshold := 0.8, 0.5
+	hold := func(name, signal, absent string) policy.Policy {
+		return policy.Policy{Name: name, Target: "*", HoldIfSignal: &policy.SignalRule{Name: signal, Values: []string{"bad"}, MinProbability: &at, WhenAbsent: absent}}
+	}
+	names := []string{"g1", "g2"}
+	g.Shuffle(2, func(i, j int) { names[i], names[j] = names[j], names[i] })
+	return []policy.Policy{{Name: "g0", Target: "*", RequireHumanAboveUSD: &threshold}, hold(names[0], "risk", ""), hold(names[1], "other", "hold")}
+}
+
 func (g modelGen) request() pdp.DecideRequest {
 	req := pdp.DecideRequest{
-		AgentID:           modelPick(g, "agent://acme/bot", "agent://acme/bot", "agent://acme/box", "agent://other/bot", "bot", "agent://acme/bot\nx"),
-		Org:               modelPick(g, "", "o1", "o2"),
+		AgentID:           modelPick(g, "agent://acme/bot", "agent://acme/bot", "agent://acme/box", "agent://acme/bo", "agent://other/bot", "bot", "agent://acme/bot\nx"),
+		Org:               modelPick(g, "", "o1", "o1", "o2", "O1"),
 		RunID:             modelPick(g, "r1", "r2"),
 		ToolNames:         modelSome(g, 2, modelTools...),
-		Domains:           modelSome(g, 2, "a.example", "b.example", "A.example"),
+		Domains:           modelSome(g, 2, "a.example", "a.example", "b.example", "A.example", " a.example"),
 		Steps:             g.Intn(4),
-		Model:             modelPick(g, "gpt-5", "gpt-5", "GPT-5", "", " ", "gpt-5\n", "gpt-\xff"),
+		Model:             modelPick(g, "gpt-5", "gpt-5", "GPT-5", "", " ", "gpt-5\n", "gpt-5\t", "gpt-\xff"),
 		ModelAbsent:       g.one(3),
 		EstCostUSD:        modelPick(g, 0, 0.5, 0.75, 1, 2, 5, 6),
 		AttestationMethod: modelPick(g, "spiffe-svid", "dpop-key", "nonesuch", "", "NONE ", " n/a", "Unknown", "-"),
@@ -470,7 +485,7 @@ func (g modelGen) request() pdp.DecideRequest {
 	case 0:
 		req.OnBehalfOf = []string{"user://alice", "agent://acme/a", "user://alice"}
 	case 1:
-		req.OnBehalfOf = []string{"user://alice", "mailto:bob"}
+		req.OnBehalfOf = []string{"user://alice", "mailto:bob"}[g.Intn(2):]
 	case 2:
 		for i := range 32 + g.Intn(2) {
 			req.OnBehalfOf = append(req.OnBehalfOf, fmt.Sprintf("user://u%d", i))
@@ -515,11 +530,16 @@ func (g modelGen) token(t *testing.T, req pdp.DecideRequest) modelToken {
 	case 3:
 		return modelToken{presented: true, text: modelPick(g, "x", "a.b", "a.b.c", "."), describe: "garbage"}
 	case 4:
-		tok.agent, tok.describe = "agent://acme/someone-else", "another agent"
+		tok.agent, tok.describe = modelPick(g, "agent://acme/someone-else", strings.ToUpper(req.AgentID)), "another agent"
 	case 5:
 		tok.run, tok.describe = "r9", "another run"
 	case 6:
-		tok.tools, tok.describe = append(tok.tools, "ls"), "another tool set"
+		tok.describe = "another tool set"
+		if len(tok.tools) > 0 && g.one(2) {
+			tok.tools = tok.tools[:len(tok.tools)-1]
+		} else {
+			tok.tools = append(tok.tools, "ls")
+		}
 	case 7:
 		tok.maxCost, tok.describe = req.EstCostUSD-0.25, "a lower cost"
 	case 8:
@@ -559,6 +579,9 @@ func TestDecideAgreesWithItsModel(t *testing.T) {
 		for i := range g.Intn(5) {
 			written = append(written, g.policy(i))
 		}
+		if g.one(6) {
+			written = append(written, g.gates()...)
+		}
 		engine := modelEngine(t, seed, written)
 
 		// The same rules in another order, with a rule of an org nobody asks in.
@@ -586,7 +609,11 @@ func TestDecideAgreesWithItsModel(t *testing.T) {
 				t.Fatalf("seed %d question %d: the order the policies were written in, or a policy of another org, changed the answer:\n%+v\n%+v\npolicies:\n%s",
 					seed, q, got, again, modelPrint(written))
 			}
-			outcomes[fmt.Sprintf("rule %d %s", want.rule, want.decision)]++
+			outcome := fmt.Sprintf("rule %d %s", want.rule, want.decision)
+			if want.spared {
+				outcome += ", the token names no call"
+			}
+			outcomes[outcome]++
 		}
 	}
 
@@ -595,7 +622,7 @@ func TestDecideAgreesWithItsModel(t *testing.T) {
 	for rule := 1; rule <= 12; rule++ {
 		every = append(every, fmt.Sprintf("rule %d deny", rule))
 	}
-	every = append(every, "rule 13 hold", "rule 13 allow", "rule 13 deny", "rule 14 hold", "rule 14 allow", "rule 15 hold", "rule 15 allow", "rule 16 allow")
+	every = append(every, "rule 13 hold", "rule 13 hold, the token names no call", "rule 13 allow", "rule 13 deny", "rule 14 hold", "rule 14 allow", "rule 15 hold", "rule 15 allow", "rule 16 allow")
 	for _, o := range every {
 		if outcomes[o] < 50 {
 			t.Errorf("measured nothing for %q: %d of %d questions ended there, want at least 50", o, outcomes[o], modelSets*modelQuestions)

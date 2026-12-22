@@ -804,13 +804,33 @@ run_case "no-grant: a signal hold takes a token that binds no call" fail \
 model_gate="go test ./internal/pdp -count=1 -run 'TestDecideAgreesWithItsModel|TestTheModelReadsEveryField'"
 run_case "model: a dear call passes a missing signal" fail \
 	"$model_gate" \
-	"$(py 'edit("internal/pdp/pdp.go", "if verr == nil && bySignal.callMustBeBound &&", "if verr == nil && false &&")')" \
-	'the model says rule 14 ("hold_if_signal")'
+	"$(py 'edit("internal/pdp/pdp.go", "if verr == nil && !namesNoCall {", "if verr == nil && (!namesNoCall || true) {")')" \
+	'the model says hold, Decide says allow'
 
 run_case "model: a missing signal denies at the cost gate" fail \
 	"$model_gate" \
-	"$(py 'edit("internal/pdp/pdp.go", "\t\t\t\tresp.Decision = Hold\n\t\t\t\tresp.Reason = bySignal", "\t\t\t\tresp.Decision = Deny\n\t\t\t\tresp.Reason = bySignal")')" \
+	"$(py 'edit("internal/pdp/pdp.go", "\t\t\tif verr != nil {\n", "\t\t\tif verr != nil || namesNoCall {\n")')" \
 	'the model says hold, Decide says deny'
+
+run_case "model: only the first holding rule binds the token at the cost gate" fail \
+	"$model_gate" \
+	"$(py 'edit("internal/pdp/pdp.go", "verr == nil && bySignal.callMustBeBound &&", "verr == nil && bySignal.absent &&")')" \
+	'the model says hold, Decide says allow'
+
+run_case "model: only the last holding rule binds the token" fail \
+	"$model_gate" \
+	"$(py 'edit("internal/pdp/signal.go", "mustBind = mustBind || h.absent", "mustBind = h.absent")')" \
+	'the model says hold, Decide says allow'
+
+run_case "model: a requested domain is trimmed into the list" fail \
+	"$model_gate" \
+	"$(py 'edit("internal/pdp/pdp.go", "if !contains(p.AllowDomains, d) {", "if !contains(p.AllowDomains, strings.TrimSpace(d)) {")')" \
+	'the model says'
+
+run_case "model: a token of another agent in other letters opens" fail \
+	"$model_gate" \
+	"$(py 'edit("internal/approval/keys.go", "c.AgentID != agentID ||", "!strings.EqualFold(c.AgentID, agentID) ||")')" \
+	'the model says'
 
 run_case "model: a cost at the limit is over it" fail \
 	"$model_gate" \
