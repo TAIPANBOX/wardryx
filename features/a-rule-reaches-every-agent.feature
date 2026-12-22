@@ -31,6 +31,7 @@ Feature: A rule reaches every agent its target covers, and a rule that names not
   Scenario: A list of blanks an earlier version stored locks nothing
     Given a stored policy whose deny_tool holds only a blank entry
     When the service starts and other policies are written and removed
-    Then it starts, says which policy is in force as no rule, and every write works
+    Then it starts, says which policy it is and what its list does, and every write works
     # -> internal/policy:TestAStoredListThatNamesNothingStillCompiles
     # -> internal/api:TestAStoredListThatNamesNothingLocksNothing
+    # -> cmd/wardryx:TestTheStartNamesAStoredListThatNamesNothing

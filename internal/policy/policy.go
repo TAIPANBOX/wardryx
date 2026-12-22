@@ -500,8 +500,8 @@ func (s *Set) MatchIn(agentID, org string) []Policy {
 // CompileGlob compiles an agent:// glob in Target's syntax into an anchored
 // matcher. internal/api reads the agent patterns a bearer key may speak for
 // through it, so a key's patterns and a policy's target mean the same thing, but
-// for a line break: a key speaks for no id that holds one, while a policy on "*"
-// governs it (see compileTargetGlob).
+// for a line break: no "*" or "?" of a key covers one, while a policy on "*"
+// governs such an id (see compileTargetGlob).
 func CompileGlob(pattern string) (*regexp.Regexp, error) { return compileGlob(pattern) }
 
 // Len reports how many policies are loaded.
@@ -929,30 +929,41 @@ func Compile(policies []Policy) (*Set, error) {
 }
 
 // RefuseListsThatNameNothing refuses a deny_tool or an allow_domains that holds
-// blank entries and nothing else. A blank is dropped, so such a list loaded as no
-// rule at all, in a policy that reads as if it had one.
+// blank entries and nothing else. An empty entry is dropped, so such a list loaded
+// as no rule at all, in a policy that reads as if it had one; one of spaces was
+// kept, as a tool nobody asks for or a domain nothing is.
 //
 // It is asked where a policy is written, by Load and by PUT, and not by Compile,
 // which also reads the rows a store already holds: a row an earlier version
 // accepted would keep the service from starting and every policy from being
 // changed. A blank beside a name is dropped as it always was.
 func RefuseListsThatNameNothing(p Policy) error {
+	fields := ListsThatNameNothing(p)
+	if len(fields) == 0 {
+		return nil
+	}
 	name := p.Name
 	if name == "" {
 		name = p.Target
 	}
-	for _, l := range []struct {
-		field, instead string
-		entries        []string
-	}{
-		{"deny_tool", "name a tool, or leave the key out", p.DenyTool},
-		{"allow_domains", "name a domain, or leave the key out for no restriction; to allow none, name one nothing can reach, such as none.invalid", p.AllowDomains},
-	} {
-		if len(l.entries) > 0 && strings.TrimSpace(strings.Join(l.entries, "")) == "" {
-			return fmt.Errorf("policy %q: %s holds only blank entries, which name nothing: %s", name, l.field, l.instead)
-		}
+	return fmt.Errorf("policy %q: %s holds only blank entries, which name nothing: %s", name, fields[0], map[string]string{
+		"deny_tool":     "name a tool, or leave the key out",
+		"allow_domains": "name a domain, or leave the key out for no restriction; to allow none, name one nothing can reach, such as none.invalid",
+	}[fields[0]])
+}
+
+// ListsThatNameNothing returns the fields RefuseListsThatNameNothing refuses in p.
+// Blank is what strings.TrimSpace leaves empty, so an invisible character that is
+// not a space, a zero-width one for instance, reads as a name.
+func ListsThatNameNothing(p Policy) []string {
+	var out []string
+	if len(p.DenyTool) > 0 && strings.TrimSpace(strings.Join(p.DenyTool, "")) == "" {
+		out = append(out, "deny_tool")
 	}
-	return nil
+	if len(p.AllowDomains) > 0 && strings.TrimSpace(strings.Join(p.AllowDomains, "")) == "" {
+		out = append(out, "allow_domains")
+	}
+	return out
 }
 
 // refuseBlankAllowTool refuses an allow_tool list holding a blank entry. A blank

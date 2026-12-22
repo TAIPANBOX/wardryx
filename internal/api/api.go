@@ -1495,34 +1495,30 @@ func policyRecordToDTO(r store.PolicyRecord) policyDTO {
 // before it is persisted, not just recompile whatever is already stored.
 // A pure computation: it never touches Engine or the store beyond the
 // ListPolicies read.
-func ComputePolicySet(ctx context.Context, st store.Store, basePolicies []policy.Policy) (*policy.Set, error) {
+//
+// remarks says, one sentence per field, which stored policies hold a list a write
+// refuses today (policy.RefuseListsThatNameNothing) and what it does: such a row
+// is restored exactly as the version that stored it read it.
+func ComputePolicySet(ctx context.Context, st store.Store, basePolicies []policy.Policy) (set *policy.Set, remarks []string, err error) {
 	stored, err := st.ListPolicies(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list stored policies: %w", err)
+		return nil, nil, fmt.Errorf("list stored policies: %w", err)
 	}
 	all := make([]policy.Policy, 0, len(basePolicies)+len(stored))
 	all = append(all, basePolicies...)
 	for _, r := range stored {
 		all = append(all, r.Policy)
-	}
-	return policy.Compile(all)
-}
-
-// StoredListsThatNameNothing says, one sentence per row, which stored policies
-// hold a list a write would refuse today. cmd/wardryx prints them at the start:
-// such a row is restored as the earlier version read it, as no rule.
-func StoredListsThatNameNothing(ctx context.Context, st store.Store) ([]string, error) {
-	stored, err := st.ListPolicies(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("list stored policies: %w", err)
-	}
-	var out []string
-	for _, r := range stored {
-		if err := policy.RefuseListsThatNameNothing(r.Policy); err != nil {
-			out = append(out, fmt.Sprintf("stored policy %q: %v", r.ID, err))
+		for _, field := range policy.ListsThatNameNothing(r.Policy) {
+			does := "restricts nothing"
+			// An entry of spaces is kept, and no domain is spelled so.
+			if field == "allow_domains" && strings.Join(r.Policy.AllowDomains, "") != "" {
+				does = "denies every domain"
+			}
+			remarks = append(remarks, fmt.Sprintf("stored policy %q: its %s holds only blank entries and %s; write what it is meant to say", r.ID, field, does))
 		}
 	}
-	return out, nil
+	set, err = policy.Compile(all)
+	return set, remarks, err
 }
 
 // statusDTO is what /v1/status answers: how many rules are actually being

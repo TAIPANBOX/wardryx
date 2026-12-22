@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -33,14 +34,34 @@ func TestAPolicyWriteWithAListThatNamesNothingIsRefused(t *testing.T) {
 func TestAStoredListThatNamesNothingLocksNothing(t *testing.T) {
 	h := newSigHarness(t, true)
 	ctx := context.Background()
-	if err := h.srv.store.PutPolicy(ctx, "old", policy.Policy{Name: "old", Target: "*", DenyTool: []string{""}}, time.Now()); err != nil {
-		t.Fatal(err)
+	for id, p := range map[string]policy.Policy{
+		"old":    {Target: "agent://a/*", DenyTool: []string{""}, AllowDomains: []string{""}},
+		"spaces": {Target: "agent://b/*", AllowDomains: []string{" "}},
+		"fine":   {Target: "agent://c/*", DenyTool: []string{"exec", ""}},
+	} {
+		if err := h.srv.store.PutPolicy(ctx, id, p, time.Now()); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := ComputePolicySet(ctx, h.srv.store, nil); err != nil {
+	set, remarks, err := ComputePolicySet(ctx, h.srv.store, nil)
+	if err != nil {
 		t.Fatalf("the start fails on a row an earlier version stored: %v", err)
 	}
-	if said, err := StoredListsThatNameNothing(ctx, h.srv.store); err != nil || len(said) != 1 || !strings.Contains(said[0], `"old"`) || !strings.Contains(said[0], "deny_tool") {
-		t.Errorf("the start says %q (%v), want one sentence naming the row and the field", said, err)
+	slices.Sort(remarks)
+	for i, want := range []string{
+		`stored policy "old": its allow_domains holds only blank entries and restricts nothing`,
+		`stored policy "old": its deny_tool holds only blank entries and restricts nothing`,
+		`stored policy "spaces": its allow_domains holds only blank entries and denies every domain`,
+	} {
+		if len(remarks) != 3 || !strings.HasPrefix(remarks[i], want) {
+			t.Fatalf("the start says %q, want three sentences, the next beginning %q", remarks, want)
+		}
+	}
+	// What the sentences say is what the restored set does.
+	for agent, want := range map[string]string{"agent://a/x": pdp.Allow, "agent://b/x": pdp.Deny} {
+		if got := pdp.New(set, nil).Decide(pdp.DecideRequest{AgentID: agent, Domains: []string{"d.example"}}); got.Decision != want {
+			t.Errorf("%s: %s (%s), want %s", agent, got.Decision, got.Reason, want)
+		}
 	}
 	for _, step := range []struct {
 		method, id, body string

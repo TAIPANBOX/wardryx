@@ -30,6 +30,9 @@ func TestAListThatNamesNothingIsRefusedAtLoad(t *testing.T) {
 				}
 			}
 		}
+		if err := load("p.json", `{"target":"agent://unnamed/*","`+field+`":[""]}`); err == nil || !strings.Contains(err.Error(), `policy "agent://unnamed/*": `+field) {
+			t.Errorf("%s in a policy with no name: got %v, want a refusal that names its target", field, err)
+		}
 		// A blank beside a name is dropped as it always was, and an empty list,
 		// like an absent one, is no restriction.
 		for _, list := range []string{`["a", ""]`, `[]`} {
