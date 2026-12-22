@@ -64,7 +64,7 @@ func heldWithoutGrant(matched []policy.Policy, req DecideRequest) (noGrant, bool
 		return noGrant{}, false
 	}
 	for _, tool := range requestedTools(req) {
-		if !toolGranted(matched, tool) {
+		if !toolGranted(matched, req.AgentID, tool) {
 			return noGrant{floor: floor, tool: tool}, true
 		}
 	}
@@ -81,12 +81,21 @@ func noGrantFloor(matched []policy.Policy) (policy.Policy, bool) {
 	return policy.Policy{}, false
 }
 
+// grantable reports whether a grant may reach agentID at all. An id with a line
+// break in it is matched by every policy whose target covers it, so that no rule
+// misses it, and a grant is the one thing a match would widen: nobody writes such
+// an id into a policy, so nothing is granted to it.
+func grantable(agentID string) bool { return !strings.Contains(agentID, "\n") }
+
 // toolGranted reports whether a matched policy grants tool: its target pins a trust
 // domain, and it names the tool in allow_tool or grant_tool, or grants every tool.
 // Nothing else counts. A restriction of any kind lifts no hold, and neither does a
 // list on a target that reaches domains nobody named: allow_tool on agent://* is a
 // restriction on the fleet and says nothing about what any one agent was given.
-func toolGranted(matched []policy.Policy, tool string) bool {
+func toolGranted(matched []policy.Policy, agentID, tool string) bool {
+	if !grantable(agentID) {
+		return false
+	}
 	for _, p := range matched {
 		if !policy.PinsTrustDomain(p.Target) {
 			continue
@@ -111,7 +120,7 @@ func (e *Engine) Ungranted(req DecideRequest) []string {
 	var out []string
 	seen := map[string]bool{}
 	for _, tool := range requestedTools(req) {
-		if !seen[tool] && !toolGranted(matched, tool) {
+		if !seen[tool] && !toolGranted(matched, req.AgentID, tool) {
 			seen[tool] = true
 			out = append(out, tool)
 		}
@@ -140,6 +149,9 @@ func (e *Engine) ToolPosture(agentID, org string) ToolPosture {
 		return ToolPosture{}
 	}
 	posture := ToolPosture{Floor: floor.Name}
+	if !grantable(agentID) {
+		return posture
+	}
 	seen := map[string]bool{}
 	for _, p := range matched {
 		if !policy.PinsTrustDomain(p.Target) {

@@ -131,7 +131,7 @@ func modelCacheSafe(p policy.Policy, hasCall bool) bool {
 func modelDecide(written []policy.Policy, req pdp.DecideRequest, tok modelToken) modelVerdict {
 	var matched []policy.Policy
 	for _, p := range written {
-		if (p.Org == "" || p.Org == req.Org) && modelGlob(p.Target, req.AgentID, p.WhenNoGrant == policy.WhenNoGrantHold) {
+		if (p.Org == "" || p.Org == req.Org) && modelGlob(p.Target, req.AgentID, true) {
 			matched = append(matched, p)
 		}
 	}
@@ -276,7 +276,7 @@ func modelDecide(written []policy.Policy, req pdp.DecideRequest, tok modelToken)
 			for _, tool := range tools {
 				granted := false
 				for _, p := range matched {
-					granted = granted || modelPinned(p.Target) &&
+					granted = granted || modelPinned(p.Target) && !strings.Contains(req.AgentID, "\n") &&
 						(modelNames(p.AllowTool, tool) || modelNames(p.GrantTool, tool) || modelNames(p.GrantTool, "*"))
 				}
 				if !granted {

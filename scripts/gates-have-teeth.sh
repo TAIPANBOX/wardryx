@@ -897,6 +897,16 @@ run_case "model: a request gains a field nobody taught the model" fail \
 	"$(py 'edit("internal/pdp/pdp.go", "\tToolCall *ToolCall\n}", "\tToolCall *ToolCall\n\tUntaught bool\n}")')" \
 	'teach the model'
 
+run_case "model: a line break in the agent id escapes a rule on every agent" fail \
+	"$model_gate" \
+	"$(py 'edit("internal/policy/policy.go", "return compileGlobFlags(pattern, \"(?s)\")", "return compileGlobFlags(pattern, \"\")")')" \
+	'the model says'
+
+run_case "model: a grant reaches an agent id with a line break" fail \
+	"$model_gate" \
+	"$(py 'edit("internal/pdp/no_grant.go", "return !strings.Contains(agentID, \"\\n\")", "return true || agentID == \"\"")')" \
+	'the model says'
+
 run_case "model: a comparison written the other way round" pass \
 	"$model_gate" \
 	"$(py 'edit("internal/pdp/pdp.go", "\t\tif s == v {", "\t\tif v == s {")')"

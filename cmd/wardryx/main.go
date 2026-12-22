@@ -372,7 +372,7 @@ func runServe(args []string) error {
 	// base-plus-store combination rule the PUT/DELETE handlers apply on
 	// every later write, so a restart and a live write can never disagree
 	// about what the effective policy set is.
-	if restored, err := api.ComputePolicySet(context.Background(), st, basePolicies); err != nil {
+	if restored, err := restorePolicies(context.Background(), st, basePolicies, os.Stderr); err != nil {
 		return fmt.Errorf("compute initial policy set from store: %w", err)
 	} else if restored.Len() != policies.Len() {
 		fmt.Fprintf(os.Stderr, "wardryx: restored %d policy(ies) from the store on top of %d file-loaded, version %s\n",
@@ -823,4 +823,14 @@ func orDash(s string) string {
 func envSet(name string) bool {
 	_, ok := os.LookupEnv(name)
 	return ok
+}
+
+// restorePolicies layers what the store holds on the file's policies, and prints
+// a warning for every stored list that names nothing.
+func restorePolicies(ctx context.Context, st store.Store, base []policy.Policy, out io.Writer) (*policy.Set, error) {
+	set, remarks, err := api.ComputePolicySet(ctx, st, base)
+	for _, r := range remarks {
+		_, _ = fmt.Fprintf(out, "wardryx: WARNING: %s\n", r)
+	}
+	return set, err
 }

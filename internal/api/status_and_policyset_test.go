@@ -103,7 +103,7 @@ func TestComputePolicySetLayersStoredRulesOnTopOfTheBaseAndLosesNeither(t *testi
 		t.Fatalf("seed the store: %v", err)
 	}
 
-	set, err := ComputePolicySet(context.Background(), st, base)
+	set, _, err := ComputePolicySet(context.Background(), st, base)
 	if err != nil {
 		t.Fatalf("ComputePolicySet: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestComputePolicySetWithAnEmptyStoreIsStillTheBase(t *testing.T) {
 	base := []policy.Policy{
 		{Name: "from-file", Target: "agent://acme.example/*", DenyTool: []string{"shell_exec"}},
 	}
-	set, err := ComputePolicySet(context.Background(), store.NewMemory(), base)
+	set, _, err := ComputePolicySet(context.Background(), store.NewMemory(), base)
 	if err != nil {
 		t.Fatalf("ComputePolicySet: %v", err)
 	}
