@@ -799,6 +799,88 @@ run_case "no-grant: a signal hold takes a token that binds no call" fail \
 	"$(py 'edit("internal/pdp/pdp.go", "held.callMustBeBound || floorHolds", "held.callMustBeBound")')" \
 	"rule 14 does not read the floor"
 
+# Invariant 53: the reference model of Decide. Each fault is planted in the
+# decision code alone and the model must name it; one refactor must pass.
+model_gate="go test ./internal/pdp -count=1 -run 'TestDecideAgreesWithItsModel|TestTheModelReadsEveryField'"
+run_case "model: a dear call passes a missing signal" fail \
+	"$model_gate" \
+	"$(py 'edit("internal/pdp/pdp.go", "if verr == nil && bySignal.callMustBeBound &&", "if verr == nil && false &&")')" \
+	'the model says rule 14 ("hold_if_signal")'
+
+run_case "model: a missing signal denies at the cost gate" fail \
+	"$model_gate" \
+	"$(py 'edit("internal/pdp/pdp.go", "\t\t\t\tresp.Decision = Hold\n\t\t\t\tresp.Reason = bySignal", "\t\t\t\tresp.Decision = Deny\n\t\t\t\tresp.Reason = bySignal")')" \
+	'the model says hold, Decide says deny'
+
+run_case "model: a cost at the limit is over it" fail \
+	"$model_gate" \
+	"$(py 'edit("internal/pdp/pdp.go", "p.DenyAboveUSD != nil && cost > *p.DenyAboveUSD", "p.DenyAboveUSD != nil && cost >= *p.DenyAboveUSD")')" \
+	'the model says'
+
+run_case "model: the loosest ceiling is reported" fail \
+	"$model_gate" \
+	"$(py 'edit("internal/pdp/pdp.go", "*p.DenyAboveUSD < *best.DenyAboveUSD", "*p.DenyAboveUSD > *best.DenyAboveUSD")')" \
+	'the model says policy'
+
+run_case "model: the step cap is off by one" fail \
+	"$model_gate" \
+	"$(py 'edit("internal/pdp/pdp.go", "steps >= p.MaxSteps", "steps > p.MaxSteps")')" \
+	'the model says'
+
+run_case "model: a chain at the cap is too deep" fail \
+	"$model_gate" \
+	"$(py 'edit("internal/pdp/pdp.go", "len(chain) > p.MaxChainDepth", "len(chain) >= p.MaxChainDepth")')" \
+	'the model says'
+
+run_case "model: no chain satisfies a required root" fail \
+	"$model_gate" \
+	"$(py 'edit("internal/pdp/pdp.go", "\t\tif len(chain) == 0 {\n\t\t\treturn p, true\n\t\t}\n", "\t\tif len(chain) == 0 {\n\t\t\tcontinue\n\t\t}\n")')" \
+	'the model says'
+
+run_case "model: an allow-list reads only the tool list" fail \
+	"$model_gate" \
+	"$(py 'edit("internal/pdp/pdp.go", "outsideAllowTool(matched, requestedTools(req))", "outsideAllowTool(matched, req.ToolNames)")')" \
+	'the model says'
+
+run_case "model: allowed domains fold case" fail \
+	"$model_gate" \
+	"$(py 'edit("internal/pdp/pdp.go", "if !contains(p.AllowDomains, d) {", "if !containsFold(p.AllowDomains, d) {")')" \
+	'the model says'
+
+run_case "model: a policy of another org decides" fail \
+	"$model_gate" \
+	"$(py 'edit("internal/pdp/pdp.go", "policies.MatchIn(req.AgentID, req.Org)", "policies.Match(req.AgentID)")')" \
+	'a policy of another org, changed the answer'
+
+run_case "model: a decision that read the steps is cacheable" fail \
+	"$model_gate" \
+	"$(py 'edit("internal/pdp/pdp.go", "if p.MaxSteps > 0 || p.RequireHumanAboveUSD != nil", "if p.RequireHumanAboveUSD != nil")')" \
+	'cacheable: the model says false, Decide says true'
+
+run_case "model: a signal under the threshold holds" fail \
+	"$model_gate" \
+	"$(py 'edit("internal/pdp/signal.go", "s.Probability >= *r.MinProbability", "s.Probability >= *r.MinProbability-0.05")')" \
+	'the model says'
+
+run_case "model: an unlisted answer reads as absent" fail \
+	"$model_gate" \
+	"$(py 'edit("internal/pdp/signal.go", "\t\tnamed = true\n", "\t\tnamed = named || containsFold(r.Values, s.Value)\n")')" \
+	'the model says'
+
+run_case "model: a grant with no trust domain lifts the floor" fail \
+	"$model_gate" \
+	"$(py 'edit("internal/pdp/no_grant.go", "\t\tif !policy.PinsTrustDomain(p.Target) {\n\t\t\tcontinue\n\t\t}\n\t\tif containsFold(p.AllowTool", "\t\tif containsFold(p.AllowTool")')" \
+	'the model says'
+
+run_case "model: a request gains a field nobody taught the model" fail \
+	"$model_gate" \
+	"$(py 'edit("internal/pdp/pdp.go", "\tToolCall *ToolCall\n}", "\tToolCall *ToolCall\n\tUntaught bool\n}")')" \
+	'teach the model'
+
+run_case "model: a comparison written the other way round" pass \
+	"$model_gate" \
+	"$(py 'edit("internal/pdp/pdp.go", "\t\tif s == v {", "\t\tif v == s {")')"
+
 run_case "no-grant: a frozen sentence is reworded" fail \
 	'./scripts/no-grant-hold-is-file-only.sh' \
 	"$(py 'edit("internal/pdp/pdp.go", "\"allowed: no policy targets agent %s\"", "\"allowed: nothing targets agent %s\"")')" \
