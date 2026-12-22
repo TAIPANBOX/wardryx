@@ -498,9 +498,10 @@ func (s *Set) MatchIn(agentID, org string) []Policy {
 }
 
 // CompileGlob compiles an agent:// glob in Target's syntax into an anchored
-// matcher, the one Match uses. internal/api reads the agent patterns a bearer
-// key may speak for through it, so a key's patterns and a policy's target
-// mean the same thing.
+// matcher. internal/api reads the agent patterns a bearer key may speak for
+// through it, so a key's patterns and a policy's target mean the same thing, but
+// for a line break: a key speaks for no id that holds one, while a policy on "*"
+// governs it (see compileTargetGlob).
 func CompileGlob(pattern string) (*regexp.Regexp, error) { return compileGlob(pattern) }
 
 // Len reports how many policies are loaded.
@@ -599,6 +600,11 @@ func Load(path string) (*Set, error) {
 		docs, err := decode(f, data)
 		if err != nil {
 			return nil, fmt.Errorf("policy: parse %s: %w", f, err)
+		}
+		for _, p := range docs {
+			if err := RefuseListsThatNameNothing(p); err != nil {
+				return nil, fmt.Errorf("policy: %s: %w", f, err)
+			}
 		}
 		all = append(all, docs...)
 	}
@@ -913,16 +919,40 @@ func Compile(policies []Policy) (*Set, error) {
 		if err := validate(p); err != nil {
 			return nil, err
 		}
-		re, err := compileGlob(p.Target)
-		if err == nil && p.WhenNoGrant == WhenNoGrantHold {
-			re, err = compileFloorGlob(p.Target)
-		}
+		re, err := compileTargetGlob(p.Target)
 		if err != nil {
 			return nil, fmt.Errorf("policy %q: %w", p.Name, err)
 		}
 		out = append(out, compiled{Policy: p, re: re})
 	}
 	return &Set{policies: out, version: computeVersion(norm)}, nil
+}
+
+// RefuseListsThatNameNothing refuses a deny_tool or an allow_domains that holds
+// blank entries and nothing else. A blank is dropped, so such a list loaded as no
+// rule at all, in a policy that reads as if it had one.
+//
+// It is asked where a policy is written, by Load and by PUT, and not by Compile,
+// which also reads the rows a store already holds: a row an earlier version
+// accepted would keep the service from starting and every policy from being
+// changed. A blank beside a name is dropped as it always was.
+func RefuseListsThatNameNothing(p Policy) error {
+	name := p.Name
+	if name == "" {
+		name = p.Target
+	}
+	for _, l := range []struct {
+		field, instead string
+		entries        []string
+	}{
+		{"deny_tool", "name a tool, or leave the key out", p.DenyTool},
+		{"allow_domains", "name a domain, or leave the key out for no restriction; to allow none, name one nothing can reach, such as none.invalid", p.AllowDomains},
+	} {
+		if len(l.entries) > 0 && strings.TrimSpace(strings.Join(l.entries, "")) == "" {
+			return fmt.Errorf("policy %q: %s holds only blank entries, which name nothing: %s", name, l.field, l.instead)
+		}
+	}
+	return nil
 }
 
 // refuseBlankAllowTool refuses an allow_tool list holding a blank entry. A blank
@@ -1163,14 +1193,13 @@ func computeVersion(policies []Policy) string {
 // one character, and every other character matches itself literally.
 func compileGlob(pattern string) (*regexp.Regexp, error) { return compileGlobFlags(pattern, "") }
 
-// compileFloorGlob is compileGlob for the target of a when_no_grant: hold policy,
-// where "*" and "?" run across a line break as well. In a regular expression "."
-// stops at one, so "*" matches every agent id except one holding a line break, and
-// /v1/decide takes an id as sent: a floor on "*" would let exactly the id with an
-// instruction written into it walk past. Every other policy keeps the glob it
-// always had. A grant among them does not reach such an id, which is the side a
-// hold errs on. Measured: without this, an id with "\n" in it was allowed.
-func compileFloorGlob(pattern string) (*regexp.Regexp, error) {
+// compileTargetGlob is compileGlob for a policy's target, where "*" and "?" match
+// a line break as well. In a regular expression "." stops at one, so "*" matched
+// every agent id except one holding a line break, and /v1/decide takes an id as
+// sent: a deny_tool on "*" let exactly that id walk past. Everywhere else a glob
+// is read, a pattern that does not match refuses (a key's agents, allow_models,
+// require_root_principal), so those keep the narrower reading.
+func compileTargetGlob(pattern string) (*regexp.Regexp, error) {
 	return compileGlobFlags(pattern, "(?s)")
 }
 
@@ -1189,7 +1218,8 @@ func compileGlobFlags(pattern, flags string) (*regexp.Regexp, error) {
 }
 
 // MatchesGlob reports whether `value` matches `pattern` in the same syntax
-// Target uses.
+// Target uses. A line break in value matches no "*" and no "?": every caller
+// reads a pattern that does not match as a refusal.
 //
 // Exported because the PDP matches a chain's ROOT against
 // [Policy.RequireRootPrincipal], and a second glob implementation over there

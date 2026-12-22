@@ -1508,6 +1508,23 @@ func ComputePolicySet(ctx context.Context, st store.Store, basePolicies []policy
 	return policy.Compile(all)
 }
 
+// StoredListsThatNameNothing says, one sentence per row, which stored policies
+// hold a list a write would refuse today. cmd/wardryx prints them at the start:
+// such a row is restored as the earlier version read it, as no rule.
+func StoredListsThatNameNothing(ctx context.Context, st store.Store) ([]string, error) {
+	stored, err := st.ListPolicies(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list stored policies: %w", err)
+	}
+	var out []string
+	for _, r := range stored {
+		if err := policy.RefuseListsThatNameNothing(r.Policy); err != nil {
+			out = append(out, fmt.Sprintf("stored policy %q: %v", r.ID, err))
+		}
+	}
+	return out, nil
+}
+
 // statusDTO is what /v1/status answers: how many rules are actually being
 // enforced, and where they came from.
 //
@@ -1660,6 +1677,12 @@ func (s *Server) handlePutPolicy(w http.ResponseWriter, r *http.Request, princip
 	// it from a stored policy without a word (invariant 51).
 	if p.RequirePreview {
 		writeError(w, http.StatusBadRequest, requirePreviewIsFileOnly)
+		return
+	}
+	// Refused here and not when the set is compiled, which also reads rows an
+	// earlier version stored (policy.RefuseListsThatNameNothing).
+	if err := policy.RefuseListsThatNameNothing(p); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid policy: %v", err))
 		return
 	}
 	// The org a policy belongs to is the writer's. An org admin's policy is

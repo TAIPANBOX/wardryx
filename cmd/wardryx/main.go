@@ -382,6 +382,13 @@ func runServe(args []string) error {
 		}
 		engine.SetPolicies(restored)
 	}
+	silent, err := api.StoredListsThatNameNothing(context.Background(), st)
+	if err != nil {
+		return fmt.Errorf("read the stored policies: %w", err)
+	}
+	for _, s := range silent {
+		fmt.Fprintf(os.Stderr, "wardryx: WARNING: %s; it is in force as no rule\n", s)
+	}
 
 	// The version this process decides under, on the record before the first
 	// decision: the file is read here and at no other time, so this line is what

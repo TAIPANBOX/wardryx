@@ -39,6 +39,9 @@ func TestAStoredListThatNamesNothingLocksNothing(t *testing.T) {
 	if _, err := ComputePolicySet(ctx, h.srv.store, nil); err != nil {
 		t.Fatalf("the start fails on a row an earlier version stored: %v", err)
 	}
+	if said, err := StoredListsThatNameNothing(ctx, h.srv.store); err != nil || len(said) != 1 || !strings.Contains(said[0], `"old"`) || !strings.Contains(said[0], "deny_tool") {
+		t.Errorf("the start says %q (%v), want one sentence naming the row and the field", said, err)
+	}
 	for _, step := range []struct {
 		method, id, body string
 		want             int
