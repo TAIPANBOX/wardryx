@@ -234,3 +234,45 @@ func forgedToken(t *testing.T) string {
 	}
 	return tok
 }
+
+// TestACostApprovalDoesNotLiftAHoldOnAnAbsentSignal is the case the reference
+// model of Decide found (invariant 53): the hold on a missing signal stood for a
+// cheap call and fell for one dear enough to meet the cost gate first, because
+// that gate took an approval that names no call and answered Allow.
+func TestACostApprovalDoesNotLiftAHoldOnAnAbsentSignal(t *testing.T) {
+	secret, threshold, from := []byte("s"), 1.0, 0.8
+	set, err := policy.Compile([]policy.Policy{
+		{Name: "cost", Target: "*", RequireHumanAboveUSD: &threshold},
+		{Name: "risk", Target: "*", HoldIfSignal: &policy.SignalRule{Name: "action.risk_class", Values: []string{"destructive"},
+			MinProbability: &from, WhenAbsent: policy.WhenAbsentHold}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := New(set, secret)
+	call := &ToolCall{Name: "drop_table", ArgumentsTruncated: true}
+	mint := func(digest string) string {
+		tok, _, err := approval.MintApprovalTokenForCall(secret, "agent://acme/bot", "r1", []string{"drop_table"}, 5, digest, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	ask := func(cost float64, token string) DecideResponse {
+		return e.Decide(DecideRequest{AgentID: "agent://acme/bot", RunID: "r1", ToolNames: []string{"drop_table"},
+			EstCostUSD: cost, ToolCall: call, ApprovalToken: token})
+	}
+	for _, cost := range []float64{0.5, 2} {
+		got := ask(cost, mint(""))
+		if got.Decision != Hold || !got.ApprovalTokenRequired || !strings.Contains(got.Reason, "when_absent: hold") {
+			t.Errorf("an approval that names no call, cost %v: %s (%s), want a hold that names the missing signal", cost, got.Decision, got.Reason)
+		}
+		if got := ask(cost, mint(call.Digest())); got.Decision != Allow {
+			t.Errorf("an approval of this call, cost %v: %s (%s), want allow", cost, got.Decision, got.Reason)
+		}
+	}
+	// A bad token at the cost gate is still that gate's own deny.
+	if got := ask(2, "forged.token"); got.Decision != Deny {
+		t.Errorf("a forged token over the threshold: %s (%s), want deny", got.Decision, got.Reason)
+	}
+}
