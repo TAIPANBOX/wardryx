@@ -202,3 +202,47 @@ func TestAnApprovalOfOnePaddedCallCoversTheNextPaddedCallToTheSameTool(t *testin
 		}
 	}
 }
+
+// TestADearCallWithNoSignalIsHeldUntilThatCallIsApproved runs invariant 53's
+// case over the wire: an approval a person gave for a model call of the same
+// agent, run and tool list does not open a dear tool call whose signal never
+// arrived, the record of that hold replays, and the approval of the call opens
+// it once.
+func TestADearCallWithNoSignalIsHeldUntilThatCallIsApproved(t *testing.T) {
+	threshold := 1.0
+	h := newSigHarness(t, true, append(loadLabPolicy(t, labPolicy+"  when_absent: hold\n"),
+		policy.Policy{Name: "cost", Target: "*", RequireHumanAboveUSD: &threshold})...)
+	body := func(toolCall, token string) string {
+		return `{"agent_id":"agent://lab.example/agents/dear","run_id":"r1","tool_names":["ask"],"est_cost_usd":2` + toolCall + `,"approval_token":"` + token + `"}`
+	}
+	const padded = `,"tool_call":{"name":"ask","target":"ask-upstream","arguments_truncated":true}`
+
+	model := h.decideRaw(t, body("", ""))
+	if model.Decision != pdp.Hold {
+		t.Fatalf("setup, a dear model call: %s (%s)", model.Decision, model.Reason)
+	}
+	unbound := h.grant(t, model.ApprovalID)
+
+	held := h.decideRaw(t, body(padded, unbound))
+	if held.Decision != pdp.Hold || held.ApprovalID == "" {
+		t.Fatalf("the approval of a model call answered a dear tool call with no signal: %s (%s), want a hold of its own", held.Decision, held.Reason)
+	}
+	// The refusal spent nothing: the token still opens what it was given for.
+	if got := h.decideRaw(t, body("", unbound)); got.Decision != pdp.Allow {
+		t.Fatalf("the model call the token was given for: %s (%s), want allow", got.Decision, got.Reason)
+	}
+
+	bound := h.grant(t, held.ApprovalID)
+	if got := h.decideRaw(t, body(padded, bound)); got.Decision != pdp.Allow {
+		t.Fatalf("the approved call: %s (%s), want allow", got.Decision, got.Reason)
+	}
+	if got := h.decideRaw(t, body(padded, bound)); got.Decision != pdp.Hold || got.Reason != pdp.ReasonApprovalSpent {
+		t.Fatalf("the same approval again: %s (%s), want the spent-token hold", got.Decision, got.Reason)
+	}
+	// Two holds, two approved calls and one spent approval, each reached again
+	// from its record; the harness reads the record once, so this comes last.
+	report := replay.Run(h.read(t), h.arch, nil)
+	if report.Reproduced != 2 || report.ApprovalDecided != 2 || report.ApprovalSpent != 1 || report.Total != 5 {
+		t.Fatalf("the record does not replay:\n%s", replay.Format(report, "events", ""))
+	}
+}

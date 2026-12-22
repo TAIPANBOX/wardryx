@@ -234,3 +234,79 @@ func forgedToken(t *testing.T) string {
 	}
 	return tok
 }
+
+// TestACostApprovalDoesNotLiftAHoldOnAnAbsentSignal is the case the reference
+// model of Decide found (invariant 53): the hold on a missing signal stood for a
+// cheap call and fell for one dear enough to meet the cost gate first, because
+// that gate took an approval that names no call and answered Allow.
+func TestACostApprovalDoesNotLiftAHoldOnAnAbsentSignal(t *testing.T) {
+	secret, threshold, from := []byte("s"), 1.0, 0.8
+	set, err := policy.Compile([]policy.Policy{
+		{Name: "cost", Target: "*", RequireHumanAboveUSD: &threshold},
+		{Name: "risk", Target: "*", HoldIfSignal: &policy.SignalRule{Name: "action.risk_class", Values: []string{"destructive"},
+			MinProbability: &from, WhenAbsent: policy.WhenAbsentHold}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := New(set, secret)
+	call := &ToolCall{Name: "drop_table", ArgumentsTruncated: true}
+	mint := func(digest string) string {
+		tok, _, err := approval.MintApprovalTokenForCall(secret, "agent://acme/bot", "r1", []string{"drop_table"}, 5, digest, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	ask := func(cost float64, token string) DecideResponse {
+		return e.Decide(DecideRequest{AgentID: "agent://acme/bot", RunID: "r1", ToolNames: []string{"drop_table"},
+			EstCostUSD: cost, ToolCall: call, ApprovalToken: token})
+	}
+	for _, cost := range []float64{0.5, 2} {
+		// The answer is the one no token gets, word for word, so a replay of
+		// the record, which carries no token, reproduces it.
+		got, bare := ask(cost, mint("")), ask(cost, "")
+		if got != bare || got.Decision != Hold || !got.ApprovalTokenRequired {
+			t.Errorf("an approval that names no call, cost %v: %+v, want the hold no token gets: %+v", cost, got, bare)
+		}
+		if got := ask(cost, mint(call.Digest())); got.Decision != Allow {
+			t.Errorf("an approval of this call, cost %v: %s (%s), want allow", cost, got.Decision, got.Reason)
+		}
+	}
+	// A bad token at the cost gate is still that gate's own deny.
+	if got := ask(2, "forged.token"); got.Decision != Deny {
+		t.Errorf("a forged token over the threshold: %s (%s), want deny", got.Decision, got.Reason)
+	}
+}
+
+// TestAnyRuleHoldingOnAbsenceBindsTheToken: one rule holds on a signal that came
+// and another on one that did not. Whichever policy is read first, over the cost
+// threshold or under it, only an approval of the call lifts the hold.
+func TestAnyRuleHoldingOnAbsenceBindsTheToken(t *testing.T) {
+	secret, threshold, from := []byte("s"), 1.0, 0.8
+	rule := func(name, signal, absent string) policy.Policy {
+		return policy.Policy{Name: name, Target: "*", HoldIfSignal: &policy.SignalRule{Name: signal, Values: []string{"bad"}, MinProbability: &from, WhenAbsent: absent}}
+	}
+	call := &ToolCall{Name: "rm"}
+	for _, names := range [][2]string{{"a", "b"}, {"b", "a"}} {
+		set, err := policy.Compile([]policy.Policy{{Name: "cost", Target: "*", RequireHumanAboveUSD: &threshold},
+			rule(names[0], "risk", ""), rule(names[1], "other", policy.WhenAbsentHold)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, cost := range []float64{0.5, 2} {
+			for digest, want := range map[string]string{"": Hold, call.Digest(): Allow} {
+				tok, _, err := approval.MintApprovalTokenForCall(secret, "agent://x/y", "r", []string{"rm"}, 5, digest, time.Hour)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := New(set, secret).Decide(DecideRequest{AgentID: "agent://x/y", RunID: "r", ToolNames: []string{"rm"}, EstCostUSD: cost,
+					ToolCall: call, ApprovalToken: tok, Signals: []Signal{{Name: "risk", Value: "bad", Probability: 0.9}}})
+				if got.Decision != want {
+					t.Errorf("present rule %q, absent rule %q, cost %v, token names the call %v: %s (%s), want %s",
+						names[0], names[1], cost, digest != "", got.Decision, got.Reason, want)
+				}
+			}
+		}
+	}
+}

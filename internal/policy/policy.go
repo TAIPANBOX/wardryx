@@ -78,7 +78,7 @@ type Policy struct {
 	// request that names no model (an egress or tool decision) is not restricted
 	// by it, the way allow_domains does not restrict a request that declares no
 	// domain. A blank entry is refused at load. See internal/pdp's Decide,
-	// rule 4.
+	// rule 9.
 	AllowModels []string `yaml:"allow_models,omitempty" json:"allow_models,omitempty"`
 	// AllowDomains lists network destinations the agent may reach. Enforced
 	// by internal/pdp's Decide against the request's declared Domains: any
@@ -1014,6 +1014,16 @@ func validate(p Policy) error {
 	}
 	if err := refuseMalformedOrg(p); err != nil {
 		return err
+	}
+	// YAML writes .nan and .inf. No cost is above either, so the limit could never
+	// fire, and neither can be hashed into a PolicyVersion.
+	for _, limit := range []struct {
+		field string
+		usd   *float64
+	}{{"require_human_above_usd", p.RequireHumanAboveUSD}, {"deny_above_usd", p.DenyAboveUSD}} {
+		if limit.usd != nil && (math.IsNaN(*limit.usd) || math.IsInf(*limit.usd, 0)) {
+			return fmt.Errorf("policy %q: %s must be a finite number; leave the key out for no limit", p.Name, limit.field)
+		}
 	}
 	if p.RequireHumanAboveUSD != nil && *p.RequireHumanAboveUSD < 0 {
 		return fmt.Errorf("policy %q: require_human_above_usd must not be negative", p.Name)
