@@ -56,11 +56,11 @@ type modelVerdict struct {
 }
 
 func modelGlob(pattern, s string, acrossLines bool) bool {
-	p, v := []rune(pattern), []rune(s)
+	v := []rune(s)
 	// reach[i] says pattern consumed so far can end at v[:i].
 	reach := make([]bool, len(v)+1)
 	reach[0] = true
-	for _, c := range p {
+	for _, c := range pattern {
 		next := make([]bool, len(v)+1)
 		for i := range reach {
 			if c == '*' {
