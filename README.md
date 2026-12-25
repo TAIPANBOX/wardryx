@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/wardryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/wardryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-983-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-998-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/status-deterministic%20PDP-2dd4bf.svg)
 
@@ -263,9 +263,9 @@ A person approving a call sees its arguments, built from the bytes the grant is 
 
 `max_cost_usd` is a real ceiling, not a label carried along for reference: it is set to the exact `est_cost_usd` that triggered the hold (the amount a human is actually approving, not merely the policy's `require_human_above_usd` threshold it crossed), and `/v1/decide` rejects any later presentation of the token whose `est_cost_usd` exceeds it, even with a correct signature, an unexpired token, and a matching agent/run/tool set. A legitimate retry at the same or a lower cost still succeeds, since the check is "at or under the ceiling", not "exactly equal". This makes a granted approval narrower than it might look: it authorizes spend up to a specific dollar figure for that agent/run/tool set, not blanket permission for whatever the agent tries next under the same token. A token minted before `max_cost_usd` existed decodes it as `0`, and `0` is deliberately never treated as "no ceiling": such a token fails closed against any positive `est_cost_usd`, the same as a token whose ceiling was explicitly set to zero.
 
-Since 1.0 a granted token is **single-use**: the first `/v1/decide` call that redeems it records the redemption, and a second presentation of the same token returns a fresh hold rather than an allow, because replaying an approval is the whole attack. `WARDRYX_APPROVAL_SINGLE_USE=false` restores the pre-1.0 behaviour, a token valid for every `/v1/decide` call within its TTL window, so steps 5-6 above can repeat; an unset or unparsable value is single-use, never silently reusable.
+Since 1.0 a granted token is **single-use**: the first `/v1/decide` call that redeems it records the redemption, and a second presentation returns a fresh hold rather than an allow, because replaying an approval is the whole attack. A Keyryx-signed token is recorded by the approval it was granted for, so one grant is one use however the token is written, and each of its three segments must be canonical unpadded base64url. `WARDRYX_APPROVAL_SINGLE_USE=false` restores the pre-1.0 behaviour, a token valid for every `/v1/decide` call within its TTL window, so steps 5-6 above can repeat; an unset or unparsable value is single-use, never silently reusable.
 
-Single-use redemption tracking has the same durability split as approval holds themselves: with `-db`/`WARDRYX_DB` set, `TryRedeem` is a Postgres `INSERT .. ON CONFLICT DO NOTHING` (atomic across every wardryx instance sharing that database); with no `-db`, redemptions live in one process's memory only, so single-use is enforced per-process, not across multiple wardryx instances behind a load balancer. `serve` prints a startup warning to stderr whenever single-use is on (anything but an explicit `WARDRYX_APPROVAL_SINGLE_USE=false`) with no `-db`, so this caveat is never silent.
+Single-use redemption tracking has the same durability split as approval holds themselves: with `-db`/`WARDRYX_DB` set, `TryRedeem` is a Postgres `INSERT .. ON CONFLICT DO NOTHING` (atomic across every wardryx instance sharing that database; a Keyryx-signed token claims three rows one after another, and if the database fails between them the approval stays used and a person grants again); with no `-db`, redemptions live in one process's memory only, so single-use is enforced per-process, not across multiple wardryx instances behind a load balancer. `serve` prints a startup warning to stderr whenever single-use is on (anything but an explicit `WARDRYX_APPROVAL_SINGLE_USE=false`) with no `-db`, so this caveat is never silent.
 
 ### The hold nobody decided
 
@@ -309,6 +309,8 @@ GET    /v1/policies/{id}  fetch one
 PUT    /v1/policies/{id}  create or replace one (body: one policy.Policy document, e.g. the YAML example above as JSON; data after the policy is refused with 400, and a key the policy does not declare is refused with 400 naming it, and nothing is stored; `id` and `updated_at` as a GET returns them are accepted and ignored, so a GET body can be sent back unchanged)
 DELETE /v1/policies/{id}  remove one
 ```
+Policy writes (`PUT` and `DELETE`) take turns, so a write answered `200` or `204` is in force. A write that waits longer than the store timeout (3 seconds) for its turn answers `503` and changes nothing; send it again. The turns are one process's own: with several instances on one database, another instance sees a write at its own next policy write or restart.
+
 
 The file-loaded set is a **permanent floor**: every one of these routes recompiles `file-loaded policies + everything currently in the store` together (`internal/api.ComputePolicySet`) and swaps the result into `pdp.Engine` atomically (`Engine.SetPolicies`, an `atomic.Pointer[policy.Set]` under the hood) -- an API write can add, replace, or remove a *store-managed* rule, but it can never make a *file-loaded* one disappear, and the file-loaded policies aren't individually addressable through this API at all (they have no `id`). A `-db`/`WARDRYX_DB` Postgres store persists what's written here across a restart (a new `policies` table, additive migration); with no `-db`, an in-memory store still accepts writes for the life of the process, same "lost on restart" caveat every other in-memory piece of state already carries.
 

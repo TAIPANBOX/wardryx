@@ -218,6 +218,10 @@ type Server struct {
 	// outage remembers whether the store was reachable the last time a
 	// bounded call asked, so the log carries one line per outage.
 	outage storeOutage
+	// policyWrite is held by one policy write at a time, from its read of the
+	// stored set to the swap of the engine. A channel of one rather than a
+	// mutex, so a writer that waits can give up at its deadline.
+	policyWrite chan struct{}
 }
 
 // storeOutage is the one bit that turns "the store failed" into "the store
@@ -288,6 +292,7 @@ func New(engine *pdp.Engine, st store.Store, events *event.ChainedWriter, otel *
 		storeTimeout:      DefaultStoreTimeout,
 		previewTTL:        DefaultPreviewTTL,
 		holdTTL:           DefaultHoldTTL,
+		policyWrite:       make(chan struct{}, 1),
 	}
 	if events != nil {
 		s.records = events
@@ -941,14 +946,14 @@ func (s *Server) handleDecide(w http.ResponseWriter, r *http.Request, principal 
 	// restores the pre-1.0 behaviour: the decision is returned unchanged and
 	// a valid token stays reusable for its full TTL.
 	//
-	// When it runs, TryRedeem is the atomic check-and-set that lets a
-	// token allow at most once: the first /v1/decide to claim this token's
-	// RedemptionKey wins Allow, and any later presentation of that same
+	// When it runs, an atomic check-and-set in the store lets an
+	// approval allow at most once: the first /v1/decide to claim it
+	// (approval.Keys.Redeem) wins Allow, and any later presentation of its
 	// token -- a genuine retry or a race against it -- loses the claim and
 	// falls back to a fresh Hold, indistinguishable from presenting no
 	// token at all, rather than silently allowing a second time.
 	if s.approvalSingleUse && resp.Decision == pdp.Allow && resp.ApprovalTokenRequired {
-		redeemed, rErr := s.store.TryRedeem(r.Context(), approval.RedemptionKey(dto.ApprovalToken))
+		redeemed, rErr := s.approvals.Redeem(r.Context(), s.store, dto.ApprovalToken)
 		if rErr != nil {
 			writeInternalError(w, "recording the approval_token redemption", rErr)
 			return
@@ -1643,9 +1648,14 @@ func (s *Server) handleGetPolicy(w http.ResponseWriter, r *http.Request, princip
 // would make the combined set invalid (empty target, a negative threshold,
 // ...) is rejected with the store and the live Engine both left exactly as
 // they were. Only once policy.Compile succeeds does this persist the write
-// and swap Engine -- and swapping an atomic.Pointer cannot itself fail, so
-// there is no window where the store and the live decision engine disagree
-// about what was just written.
+// and swap Engine -- and swapping an atomic.Pointer cannot itself fail.
+//
+// The set compiled is built from a read of the store, so the read, the compile,
+// the write and the swap are done by one policy write at a time (lockPolicies):
+// without that, two writes read the same stored set and the later swap drops the
+// earlier one's policy from the running engine although both were answered 200.
+// The lock is this process's own. Another instance on the same database sees a
+// write at its own next policy write or restart.
 func (s *Server) handlePutPolicy(w http.ResponseWriter, r *http.Request, principal Principal) {
 	id := r.PathValue("id")
 	if id == "" {
@@ -1692,6 +1702,14 @@ func (s *Server) handlePutPolicy(w http.ResponseWriter, r *http.Request, princip
 		}
 		p.Org = principal.Org
 	}
+
+	// The turn is taken before the store's deadline starts, so a write that
+	// waited is given the same time as one that did not.
+	unlock, ok := s.lockPolicies(r.Context(), w, "writing the policy")
+	if !ok {
+		return
+	}
+	defer unlock()
 
 	// Bounded: every store call below shares one deadline, so a store that
 	// has gone away answers 503 in storeTimeout rather than holding the
@@ -1759,6 +1777,25 @@ func (s *Server) handlePutPolicy(w http.ResponseWriter, r *http.Request, princip
 	writeJSON(w, http.StatusOK, policyRecordToDTO(store.PolicyRecord{ID: id, Policy: p, UpdatedAt: now}))
 }
 
+// lockPolicies takes the policy write lock, waiting no longer than one store
+// timeout and no longer than the request lives. It answers 503 and reports false
+// when the wait ran out. The returned function releases the lock.
+func (s *Server) lockPolicies(request context.Context, w http.ResponseWriter, op string) (func(), bool) {
+	wait, cancel := context.WithTimeout(request, s.storeTimeout)
+	defer cancel()
+	select {
+	case s.policyWrite <- struct{}{}:
+		return func() { <-s.policyWrite }, true
+	case <-wait.Done():
+		why := "another policy write did not finish within " + s.storeTimeout.String()
+		if request.Err() != nil {
+			why = "the request ended while it waited its turn"
+		}
+		writeError(w, http.StatusServiceUnavailable, why+" while "+op+"; the change is not in force")
+		return nil, false
+	}
+}
+
 // handleDeletePolicy removes the policy stored under {id}. Same
 // validate-then-apply discipline as handlePutPolicy: the resulting set
 // (basePolicies + every remaining stored policy) is compiled before the
@@ -1768,6 +1805,11 @@ func (s *Server) handlePutPolicy(w http.ResponseWriter, r *http.Request, princip
 // handlers are provably held to the same "never partially apply" rule.
 func (s *Server) handleDeletePolicy(w http.ResponseWriter, r *http.Request, principal Principal) {
 	id := r.PathValue("id")
+	unlock, ok := s.lockPolicies(r.Context(), w, "deleting the policy")
+	if !ok {
+		return
+	}
+	defer unlock()
 	// Bounded, for the same reason handlePutPolicy is.
 	ctx, cancel := context.WithTimeout(r.Context(), s.storeTimeout)
 	defer cancel()

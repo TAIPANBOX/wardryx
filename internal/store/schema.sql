@@ -39,12 +39,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS approvals_pending_call
 CREATE INDEX IF NOT EXISTS approvals_pending ON approvals (agent_id, requested_at)
     WHERE decision IS NULL;
 
--- WARDRYX_APPROVAL_SINGLE_USE redemption tracking. A minted approval_token's
+-- WARDRYX_APPROVAL_SINGLE_USE redemption tracking. A v2 approval_token's
 -- claims do not carry its originating approval_id (see
--- internal/approval.RedemptionKey), so a redemption cannot be recorded as a
+-- internal/approval.Keys.Redeem), so a redemption cannot be recorded as a
 -- redeemed_at column on the approvals row it came from: /v1/decide never
 -- sees that row, only the token. Instead each redemption claims a row here,
--- keyed by a sha256 hex digest of the token string; Store.TryRedeem is an
+-- keyed by a sha256 hex digest of the token string, and for a v3 token also by
+-- "v3:" plus the approval id its signed claims name; Store.TryRedeem is an
 -- INSERT .. ON CONFLICT DO NOTHING, so the first claim for a given key
 -- inserts a row (redeemed_at defaults to now()) and every later claim for
 -- the same key affects zero rows -- the atomic check-and-set single-use

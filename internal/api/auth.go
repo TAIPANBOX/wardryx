@@ -170,8 +170,8 @@ func keyFingerprint(digest string) string {
 // route, and only requireAdmin's strict equality check locks it out, on
 // every admin-only route, of an operation the config looks like it granted.
 // The second return value is one warning per entry whose role is neither
-// RoleAdmin nor RoleViewer, naming the key and the role, so a caller (serve)
-// can print it at startup rather than leaving the gap for a 403 to reveal
+// RoleAdmin nor RoleViewer, naming the key by its fingerprint and the role, so
+// a caller (serve) can print it at startup rather than leaving the gap for a 403 to reveal
 // later.
 func ParseKeys(spec string, allowDevkey bool) (map[string]Principal, []string) {
 	keys := make(map[string]Principal)
@@ -198,8 +198,8 @@ func ParseKeys(spec string, allowDevkey bool) (map[string]Principal, []string) {
 		}
 		if !knownRole(role) {
 			warnings = append(warnings, fmt.Sprintf(
-				"wardryx: key %q has unknown role %q (want %q, %q, %q or %q); it is stored as given and will authenticate normally but requireAdmin will reject it on every admin-only route, and it speaks for an agent only if its entry lists one",
-				key, role, RoleAdmin, RoleViewer, RolePEP, RoleCrossOrgAdmin))
+				"wardryx: the key with fingerprint %s has unknown role %q (want %q, %q, %q or %q); it is stored as given and will authenticate normally but requireAdmin will reject it on every admin-only route, and it speaks for an agent only if its entry lists one",
+				keyFingerprint(keyDigest(key)), role, RoleAdmin, RoleViewer, RolePEP, RoleCrossOrgAdmin))
 		}
 		var agents []string
 		if len(parts) == 4 {

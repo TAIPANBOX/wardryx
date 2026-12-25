@@ -23,7 +23,7 @@
 // same tool; see claims.ToolCallDigest.
 //
 // A valid token allows exactly one /v1/decide call, the default since 1.0
-// (CLAUDE.md invariant 5): internal/api claims its RedemptionKey through
+// (CLAUDE.md invariant 5): internal/api claims that use with Keys.Redeem over
 // internal/store's Store.TryRedeem, and a second presentation is a fresh hold.
 // Only WARDRYX_APPROVAL_SINGLE_USE set to an explicit false restores the pre-1.0
 // behaviour of a token redeemed repeatedly for its TTL against the same
@@ -127,7 +127,7 @@ var (
 // granted, exhausted under WARDRYX_APPROVAL_SINGLE_USE, and re-granted
 // within the same wall-clock second, so Exp (second granularity) does not
 // differ either -- still produce distinct token strings. Distinct token
-// strings is exactly what RedemptionKey needs from two separate grants: see
+// strings is exactly what RedemptionKey needs from two separate v2 grants: see
 // its doc comment.
 //
 // V and ToolCallDigest are the tool-call binding (added after 1.1.3). V is the
@@ -413,12 +413,10 @@ func randomNonce() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// RedemptionKey returns a stable identifier for one specific minted
-// approval_token, the sha256 hex digest of the token string itself. It is
-// how WARDRYX_APPROVAL_SINGLE_USE (internal/api) tracks, via
-// store.Store.TryRedeem, whether a given token has already been redeemed:
-// the first /v1/decide to successfully claim a key wins, and any later
-// presentation of that same token loses the claim.
+// RedemptionKey returns the sha256 hex digest of a token string. It is the
+// redemption slot of a v2 token. A v3 token is claimed by its approval id and
+// this digest only closes redemptions recorded before that: see Keys.Redeem,
+// which is what internal/api calls.
 //
 // The key is deliberately derived from the whole token, not from the
 // (agent_id, run_id, tool set) triple alone. Every mint embeds its own

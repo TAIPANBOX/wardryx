@@ -18,8 +18,8 @@ the advisory unless you prefer otherwise.
 
 ## Supported versions
 
-wardryx is pre-1.0; only `main` is supported. Fixes land on `main` and are
-not backported.
+The latest release and `main` are supported. Fixes land on `main` and ship in
+a new release; earlier releases are not patched.
 
 ## Verifying a build
 
