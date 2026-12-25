@@ -238,7 +238,7 @@ type Store interface {
 	// true the first time a given key is presented, false on every
 	// subsequent call with that same key. It is the check-and-set primitive
 	// WARDRYX_APPROVAL_SINGLE_USE is built on (internal/api, keyed by
-	// approval.RedemptionKey), and implementations must make it race-safe
+	// approval.Keys.Redeem), and implementations must make it race-safe
 	// under concurrent callers -- exactly one concurrent caller for a given
 	// key may ever observe true.
 	TryRedeem(ctx context.Context, key string) (bool, error)

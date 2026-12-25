@@ -552,6 +552,27 @@ run_case "approval-verifier-trusts-its-keys: a comment naming a jwk header" pass
 	'./scripts/approval-verifier-trusts-its-keys.sh' \
 	"$(py 'edit("internal/approval/v3.go", "// Nothing in this file touches the HMAC secret.", "// Nothing in this file touches the HMAC secret. A jwk header member is never read.")')"
 
+# Invariant 56: one door to the redemption record. The fault is the line the
+# decision route had before it.
+run_case "redemption-has-one-door: the route claims by a key of its own" fail \
+	'./scripts/redemption-has-one-door.sh' \
+	"$(py 'edit("internal/api/api.go", "s.approvals.Redeem(r.Context(), s.store, dto.ApprovalToken)", "s.store.TryRedeem(r.Context(), approval.RedemptionKey(dto.ApprovalToken))")')" \
+	"calls TryRedeem"
+
+run_case "redemption-has-one-door: a second caller beside the door" fail \
+	'./scripts/redemption-has-one-door.sh' \
+	"$(py 'edit("internal/api/api.go", "s.approvals.Redeem(r.Context(), s.store, dto.ApprovalToken)", "s.approvals.Redeem(r.Context(), s.store, dto.ApprovalToken)\n\t\t_, _ = s.store.TryRedeem(r.Context(), dto.ApprovalToken)")')" \
+	"calls TryRedeem"
+
+run_case "redemption-has-one-door: a comment naming TryRedeem" pass \
+	'./scripts/redemption-has-one-door.sh' \
+	"$(py 'edit("internal/api/api.go", "package api\n", "package api\n\n// s.store.TryRedeem is not called here.\n")')"
+
+run_case "redemption-has-one-door: the door claims nothing" fail \
+	'./scripts/redemption-has-one-door.sh' \
+	"$(py 'edit("internal/approval/redeem.go", "return st.TryRedeem(ctx, RedemptionKey(token))", "return st.claim(ctx, RedemptionKey(token))"); edit("internal/approval/redeem.go", "claimed, err := st.TryRedeem(ctx, key)", "claimed, err := st.claim(ctx, key)")')" \
+	"measured nothing"
+
 # Invariant 42, finding F-023: the key store is keyed by digest, and the bearer
 # is looked up by its digest. The fault is the lookup by the presented value,
 # the shape the store had before the change.

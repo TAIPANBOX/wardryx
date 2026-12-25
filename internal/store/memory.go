@@ -26,7 +26,7 @@ type Memory struct {
 	mu         sync.Mutex
 	byID       map[string]Approval
 	order      []string             // insertion order, for a deterministic ListApprovals
-	redeemed   map[string]time.Time // TryRedeem's claimed keys, by approval.RedemptionKey
+	redeemed   map[string]time.Time // TryRedeem's claimed keys (approval.Keys.Redeem: token hashes and v3: slots)
 	policyByID map[string]PolicyRecord
 	// pendingCall maps a call to the approval id CreateApprovalOnce wrote for it.
 	// An entry whose approval has been decided no longer counts, the way a decided

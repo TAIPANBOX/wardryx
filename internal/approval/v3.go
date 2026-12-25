@@ -71,7 +71,7 @@ func mintV3(ctx context.Context, signer Signer, c claims, ttl time.Duration) (st
 			if len(sig) != rawSigLength {
 				return "", fmt.Errorf("%w: a signature of %d bytes is not ES256", ErrSigner, len(sig))
 			}
-			return input + "." + base64.RawURLEncoding.EncodeToString(sig), nil
+			return input + "." + base64.RawURLEncoding.EncodeToString(lowS(sig)), nil
 		}
 		if signed == "" {
 			return "", fmt.Errorf("%w: a signature without a kid", ErrSigner)
@@ -81,6 +81,19 @@ func mintV3(ctx context.Context, signer Signer, c claims, ttl time.Duration) (st
 	return "", fmt.Errorf("%w: the signing key moved twice during one grant", ErrSigner)
 }
 
+// b64urlAlphabet is every character a v3 segment may hold.
+const b64urlAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+// decodeSegment decodes canonical unpadded base64url and nothing else. The
+// alphabet is checked first because the decoder skips \r and \n, in strict mode
+// too; strict mode refuses unused bits that are set.
+func decodeSegment(s string) ([]byte, error) {
+	if i := strings.IndexFunc(s, func(r rune) bool { return !strings.ContainsRune(b64urlAlphabet, r) }); i >= 0 {
+		return nil, fmt.Errorf("a byte outside base64url at %d", i)
+	}
+	return base64.RawURLEncoding.Strict().DecodeString(s)
+}
+
 // parseV3 checks the header, then the signature under the kid it names, and
 // only then reads the claims.
 func (k Keys) parseV3(token string) (claims, error) {
@@ -88,7 +101,7 @@ func (k Keys) parseV3(token string) (claims, error) {
 		return claims{}, ErrNoKeys
 	}
 	parts := strings.Split(token, ".")
-	hdrBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	hdrBytes, err := decodeSegment(parts[0])
 	if err != nil {
 		return claims{}, fmt.Errorf("%w: header: %v", ErrTokenMalformed, err)
 	}
@@ -108,7 +121,7 @@ func (k Keys) parseV3(token string) (claims, error) {
 	if !ok {
 		return claims{}, ErrTokenUnknownKid
 	}
-	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+	sig, err := decodeSegment(parts[2])
 	if err != nil || len(sig) != rawSigLength {
 		return claims{}, ErrTokenSignature
 	}
@@ -116,7 +129,7 @@ func (k Keys) parseV3(token string) (claims, error) {
 	if !ecdsa.Verify(pub, signingInput[:], new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:])) {
 		return claims{}, ErrTokenSignature
 	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	payload, err := decodeSegment(parts[1])
 	if err != nil {
 		return claims{}, fmt.Errorf("%w: claims: %v", ErrTokenMalformed, err)
 	}

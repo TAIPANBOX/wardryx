@@ -117,6 +117,12 @@ jobs:
       - name: a hold closes three ways
         run: ./scripts/hold-closes-three-ways.sh
 
+      # Invariant 56: every test shows a token the way it was issued or checks
+      # Redeem itself, so a second caller of TryRedeem with its own key turns
+      # no behaviour test red.
+      - name: an approval is claimed in one place
+        run: ./scripts/redemption-has-one-door.sh
+
       # Last, because it mutates tracked files and restores them. It needs a
       # clean tree and says so plainly, so it also reports any earlier step
       # that starts writing into the checkout.

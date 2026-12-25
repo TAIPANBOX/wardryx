@@ -121,11 +121,11 @@ func TestParseKeysNormalSpecUnaffectedByAllowDevkeyFlag(t *testing.T) {
 // it used to be silent: nothing at parse time said the operator had
 // provisioned a key that looks admin-shaped in config and is not. These
 // tests pin the fix: ParseKeys' second return value names the key and the
-// unknown role for every entry whose role is neither RoleAdmin nor
+// unknown role (the key by its fingerprint) for every entry whose role is neither RoleAdmin nor
 // RoleViewer, so serve can warn about it at startup instead of an operator
 // discovering the lockout from a 403 later.
 func TestParseKeysUnknownRoleWarns(t *testing.T) {
-	t.Run("an unknown role is stored as given and produces one warning naming the key and the role", func(t *testing.T) {
+	t.Run("an unknown role is stored as given and produces one warning naming the key by fingerprint and the role", func(t *testing.T) {
 		keys, warnings := ParseKeys("a:acme:admni", false)
 		if keys[keyDigest("a")] != (Principal{Org: "acme", Role: "admni"}) {
 			t.Errorf("a = %+v, want acme/admni stored as-is (fails closed on admin routes, not silently corrected)", keys[keyDigest("a")])
@@ -133,8 +133,17 @@ func TestParseKeysUnknownRoleWarns(t *testing.T) {
 		if len(warnings) != 1 {
 			t.Fatalf("warnings = %v, want exactly 1", warnings)
 		}
-		if !strings.Contains(warnings[0], `"a"`) || !strings.Contains(warnings[0], `"admni"`) {
-			t.Errorf("warning = %q, want it to name the key \"a\" and the unknown role \"admni\"", warnings[0])
+		fp := keyFingerprint(keyDigest("a"))
+		if !strings.Contains(warnings[0], fp) || !strings.Contains(warnings[0], `"admni"`) {
+			t.Errorf("warning = %q, want it to name the fingerprint %s and the unknown role \"admni\"", warnings[0], fp)
+		}
+	})
+
+	t.Run("the warning never carries the key", func(t *testing.T) {
+		const secret = "reporting-service-entry"
+		_, warnings := ParseKeys(secret+":acme:admni", false)
+		if len(warnings) != 1 || strings.Contains(warnings[0], secret) || strings.Contains(warnings[0], secret[:8]) {
+			t.Errorf("warnings = %q, want one warning without the key", warnings)
 		}
 	})
 
