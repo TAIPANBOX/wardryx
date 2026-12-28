@@ -123,6 +123,11 @@ jobs:
       - name: an approval is claimed in one place
         run: ./scripts/redemption-has-one-door.sh
 
+      # Every session reads CLAUDE.md whole before its first word, so it lists
+      # the invariants and docs/invariants holds their text (invariant 58).
+      - name: CLAUDE.md is an index of the invariants
+        run: ./scripts/invariants-are-indexed.sh
+
       # Last, because it mutates tracked files and restores them. It needs a
       # clean tree and says so plainly, so it also reports any earlier step
       # that starts writing into the checkout.
