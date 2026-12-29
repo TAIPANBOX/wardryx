@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"sort"
 	"sync"
 	"time"
@@ -117,11 +118,18 @@ func (m *Memory) CreateApprovalOnce(_ context.Context, a Approval, key string, l
 		}
 	}
 	org, _ := a.Context["org"].(string)
-	waiting := 0
+	waiting, sameCall := 0, 0
+	digest := callDigest(a)
 	for _, other := range m.byID {
 		if otherOrg, _ := other.Context["org"].(string); other.Pending() && other.AgentID == a.AgentID && otherOrg == org {
 			waiting++
+			if digest != "" && other.RunID == a.RunID && callDigest(other) == digest && reflect.DeepEqual(callChain(other), callChain(a)) {
+				sameCall++
+			}
 		}
+	}
+	if sameCall >= MaxPendingPerCall {
+		return Approval{}, PendingCallFull, nil
 	}
 	if waiting >= limit {
 		return Approval{}, PendingQueueFull, nil
@@ -134,6 +142,22 @@ func (m *Memory) CreateApprovalOnce(_ context.Context, a Approval, key string, l
 	m.pendingCall[call] = a.ApprovalID
 	out, err := copyOut(a)
 	return out, PendingCreated, err
+}
+
+// callDigest is the digest of the tool call a's hold is about, "" for none.
+func callDigest(a Approval) string {
+	call, _ := a.Context["tool_call"].(map[string]any)
+	digest, _ := call["digest"].(string)
+	return digest
+}
+
+// callChain is the principals a's hold was asked for as the store reads them back, the
+// empty list for none.
+func callChain(a Approval) []any {
+	if chain, _ := a.Context["on_behalf_of"].([]any); len(chain) > 0 {
+		return chain
+	}
+	return []any{}
 }
 
 // copyOut is deepCopyContext on the way OUT, and it exists because a struct

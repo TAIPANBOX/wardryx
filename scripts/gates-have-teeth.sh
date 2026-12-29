@@ -1095,9 +1095,9 @@ run_case "hold-closes: a second place grants and keeps" fail \
 
 # The mutant script itself: a test that stopped noticing, a mutant whose text is gone.
 run_case "grant-mutants: a test that stopped noticing" fail \
-	'GRANT_MUTANTS=M15 ./scripts/grant-mutants.sh' \
-	"$(py 'edit("internal/approval/grant_test.go", "delete(c, ContextKeyTruncated)", "c[ContextKeyTruncated] = true")')" \
-	"SURVIVED  M15"
+	'GRANT_MUTANTS=C09 ./scripts/grant-mutants.sh' \
+	"$(py 'edit("internal/approval/circumstances_test.go", "\"d1\", \"d3\"", "\"d1\", \"d2\"")')" \
+	"SURVIVED  C09"
 
 run_case "grant-mutants: a mutant whose text is gone" fail \
 	'GRANT_MUTANTS=M15 ./scripts/grant-mutants.sh' \

@@ -11,7 +11,7 @@ import (
 
 func heldCall(mut func(ctx, call map[string]any)) store.Approval {
 	call := map[string]any{"name": "t", ContextKeyDigest: strings.Repeat("a", 64), ContextKeyTruncated: false}
-	ctx := map[string]any{"org": "acme", "on_behalf_of": []any{"agent://x/root"}, ContextKeyToolCall: call}
+	ctx := heldUnder(map[string]any{"org": "acme", "on_behalf_of": []any{"agent://x/root"}, ContextKeyToolCall: call})
 	mut(ctx, call)
 	return store.Approval{ApprovalID: "ap", AgentID: "agent://x/a", RunID: "r", Context: ctx}
 }
@@ -33,7 +33,8 @@ func TestOnlyAWholeDigestedCallIsKept(t *testing.T) {
 		"no call":                  func(x, _ map[string]any) { delete(x, ContextKeyToolCall) },
 		"a call that is no record": func(x, _ map[string]any) { x[ContextKeyToolCall] = "t" },
 		"a chain that is no list":  func(x, _ map[string]any) { x["on_behalf_of"] = "agent://x/root" },
-		"a chain with a number":    func(x, _ map[string]any) { x["on_behalf_of"] = []any{1.0} },
+		"a row from before the rules were listed": func(x, _ map[string]any) { delete(x, ContextKeyHoldRules) },
+		"a chain with a number":                   func(x, _ map[string]any) { x["on_behalf_of"] = []any{1.0} },
 	} {
 		if key, ok := GrantKeyOf(heldCall(mut)); ok || key != "" {
 			t.Errorf("%s: kept under %q", name, key)

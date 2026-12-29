@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/wardryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/wardryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-1032-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-1046-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/status-deterministic%20PDP-2dd4bf.svg)
 
@@ -243,9 +243,11 @@ A person grants a held call, and the agent only has to repeat it. wardryx keeps 
 
 **Only the same call, for the same agent.** The grant is found by the org, the agent, the run, the call's digest and the `on_behalf_of` chain. Another argument, agent, run or principal is held and learns nothing of it.
 
+**Only while nothing got worse.** A person approved the call under what the hold said, and nobody presents a kept grant by choice, so wardryx applies it only if the repeat is held for the same reason, by no further rule, with no new or surer signal, no new domain, the same model and tools, a cost no higher, and an agent known no less well (attestation, identity source, a proven chain). Otherwise the repeat is a hold of its own that shows the present circumstances. Step counts, answer ids and a probability that moves within a tenth do not count, and better circumstances are covered. Invariant 59 lists every field and why.
+
 **Only a call a person could open in full.** A hold with no `tool_call` (a model call, an egress question), and a call whose arguments were too large to send (`arguments_truncated`), keep nothing: their approval is delivered by the token, as before. The same goes for `WARDRYX_APPROVAL_SINGLE_USE=false` and for `WARDRYX_GRANT_DELIVERY=token`.
 
-**One call is one question.** An agent repeating a held tool call before anybody answers gets the row it already has.
+**One call is one question.** An agent repeating a held tool call before anybody answers gets the row it already has. A repeat in other circumstances gets a row that says them, and one call never waits in more than 8.
 
 **What is shown.** `GET /v1/approvals` carries `grant` on an approval that was kept: `delivery`, `state` (`waiting`, `redeemed`, `cancelled` or `expired`), `expires_at`, and `settled_at` and `settled_by` once it was applied or cancelled. The token is in the grant's own answer, as it always was, and in no list, event or log line. `policy_allow` names the `approval_id` that opened the call.
 
@@ -499,7 +501,7 @@ A policy file can say that a tool call of an agent is held for a person until so
 
 **The floor is the file's.** `PUT /v1/policies/{id}` refuses `when_no_grant` with a `400`, whatever its value: the store reads a policy with a decoder that drops what it does not know, so a rollback would silently take a stored floor away. `grant_tool` may be written through it, which is how to end a hold on a running box with no restart. The default lives in a file and not in the code so that a decision recorded before it replays as it was: the old version names the old rules. `serve` writes one line to its log at start, `wardryx: policy set loaded`, with the `policy_version`, the names of the floors and the archived file that holds the set, so an edit of the file leaves a trace. Nothing is written to the event bus for it: the shared registry has no start type for wardryx.
 
-**The queue stays readable.** An agent repeating one call gets the row it already has: the same agent, run and call in one org is one pending approval, whichever rule held it, and the answer names it. Past `WARDRYX_PENDING_PER_AGENT` pending approvals an agent's next hold of this kind adds no row: the verdict and the reason are the same, the answer has no `approval_id`, the decision is recorded with `queue_full`, and one warning line in the log, `wardryx: an agent reached its pending cap`, names the agent, its run and the limit once per process. An answered row frees its place. On Postgres the count is read in the statement that writes, so a burst can pass the limit by as many statements as run at that moment. Holds of other kinds are under no limit.
+**The queue stays readable.** An agent repeating one call gets the row it already has: the same agent, run and call in one org, held in the same circumstances, is one pending approval, whichever rule held it, and the answer names it. In other circumstances it is a row of its own, up to 8 for one call; past them the hold is answered like one over the cap below. Past `WARDRYX_PENDING_PER_AGENT` pending approvals an agent's next hold of this kind adds no row: the verdict and the reason are the same, the answer has no `approval_id`, the decision is recorded with `queue_full`, and one warning line in the log, `wardryx: an agent reached its pending cap`, names the agent, its run and the limit once per process. An answered row frees its place. On Postgres the count is read in the statement that writes, so a burst can pass the limit by as many statements as run at that moment. Holds of other kinds are under no limit per agent, only the 8 rows per call.
 
 **Before you enable it, ask what it would hold.** `wardryx replay -policy docs/examples/tool-hold.yaml` reads what your agents actually did and lists each agent and tool that would wait for a person (see [Replay](#replay-what-a-policy-change-would-have-done)). `wardryx check` says, per passport, which tools a floor leaves open. Do not use an enforcement point's shadow mode for this: wardryx does not know the mode, so every hold writes a row, about a call that went through.
 

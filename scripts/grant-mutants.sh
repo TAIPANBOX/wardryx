@@ -41,7 +41,8 @@ import subprocess
 import sys
 
 API, APPROVAL, STORE = "./internal/api", "./internal/approval", "./internal/store"
-G, KEY, MEM, PG, SRV = "internal/api/grants.go", "internal/approval/grant.go", "internal/store/grants_memory.go", "internal/store/grants_postgres.go", "internal/api/api.go"
+G, KEY, MEM, PG, SRV, CIRC = "internal/api/grants.go", "internal/approval/grant.go", "internal/store/grants_memory.go", "internal/store/grants_postgres.go", "internal/api/api.go", "internal/approval/circumstances.go"
+COVER, ASKED = "TestAGrantCoversTheSameAndTheBetter", "TestThePendingKeySeparatesTheCircumstances"
 KEYPARTS = "for _, f := range []string{org, agentID, runID, toolCallDigest} {"
 
 # id, fault, file, text, replacement, package, tests
@@ -50,7 +51,7 @@ MEMORY = [
     ("M02", "the lookup leaves out the run", KEY, KEYPARTS, KEYPARTS.replace("runID, ", ""), APPROVAL, "TestTheGrantKeyTellsEveryPartApart"),
     ("M03", "the lookup leaves out the call", KEY, KEYPARTS, KEYPARTS.replace(", toolCallDigest", ""), APPROVAL, "TestTheGrantKeyTellsEveryPartApart"),
     ("M04", "the lookup leaves out the org", KEY, KEYPARTS, KEYPARTS.replace("org, ", ""), API, "TestTheSameCallInAnotherOrgIsNotOpened"),
-    ("M05", "the lookup leaves out the principal", KEY, "for _, p := range onBehalfOf {", "for _, p := range onBehalfOf[:0] {", API, "TestAnyOtherCallIsHeld"),
+    ("M05", "the lookup leaves out the principal", KEY, "for _, p := range onBehalfOf {", "for _, p := range onBehalfOf[:0] {", APPROVAL, "TestTheGrantKeyTellsEveryPartApart"),
     ("M06", "a repeat is allowed without claiming the use", G, "won, err := s.approvals.Redeem(ctx, s.store, g.Token)", "won, err := true, error(nil)", API, "TestATokenPresentedByHandAndARetry|TestAUseThatCannotBeSettled"),
     ("M07", "a used token stays in the row", MEM, 'k.Token, k.state, k.settledBy, k.settledAt = "", state, by, at', "k.state, k.settledBy, k.settledAt = state, by, at", STORE, "TestTheMemoryStoreKeepsAGrant"),
     ("M08", "an expired grant is handed out", MEM, ' && k.Token != "" && k.ExpiresAt.After(now) {', ' && k.Token != "" && !now.IsZero() {', STORE, "TestTheMemoryStoreKeepsAGrant"),
@@ -68,9 +69,9 @@ MEMORY = [
     ("M13", "a grant is kept for a call with no digest", KEY, "if !ok || !validToolCallDigest(digest) {", "if !ok && digest != \"\" {", APPROVAL, "TestOnlyAWholeDigestedCallIsKept"),
     ("M14", "a grant is kept for a truncated call", KEY, "!ok || truncated {", "!ok && !truncated {", API, "TestAHoldWithNoCallOrATruncatedOne"),
     ("M15", "a call that does not say whether it was truncated is kept", KEY, "!ok || truncated {", "ok && truncated {", APPROVAL, "TestOnlyAWholeDigestedCallIsKept"),
-    ("M16", "a grant that does not fit turns the hold into a deny", G, "if resp.Decision != pdp.Allow || !resp.ApprovalTokenRequired {", "if resp.Decision == pdp.Hold {", API, "TestAKeptGrantThatDoesNotFit"),
-    ("M17", "the first grant that does not fit ends the search", G, """!resp.ApprovalTokenRequired {
-			continue""", """!resp.ApprovalTokenRequired {
+    ("M16", "a grant that does not fit turns the hold into a deny", G, "if resp.Decision != pdp.Allow || !resp.ApprovalTokenRequired || resp.PolicyVersion != held.PolicyVersion {", "if resp.Decision == pdp.Hold || resp.PolicyVersion != held.PolicyVersion {", API, "TestAKeptTokenThatDoesNotVerify"),
+    ("M17", "the first grant that does not fit ends the search", G, """if !covers(approved, now) {
+			continue""", """if !covers(approved, now) {
 			break""", API, "TestAGrantThatFitsIsFound"),
     ("M18", "only the first four grants are returned", MEM, """	return out, nil
 }
@@ -82,11 +83,11 @@ MEMORY = [
     ("M19", "a cancellation leaves the token usable", G, "won, err := s.approvals.Redeem(r.Context(), s.store, token)", "won, err := true, error(nil)", API, "TestACancelledGrantOpensNothing"),
     ("M20", "an admin of another org cancels", G, "org != principal.Org && !s.allow.acrossOrgs(principal)", "org != principal.Org && false", API, "TestOnlyAnAdminOfTheOrgCancels"),
     ("M21", "an enforcement point's key cancels", SRV, "cancel-grant\", s.requireAdmin(", "cancel-grant\", s.requireAuth(", API, "TestOnlyAnAdminOfTheOrgCancels"),
-    ("M22", "a repeated call held by another rule is a row each time", SRV, """	if req.ToolCall == nil {
-		return written()""", """	if req.ToolCall == nil || resp.HoldKind != pdp.HoldKindNoGrant {
+    ("M22", "a repeated call held by another rule is a row each time", SRV, """	if req.ToolCall == nil || !readable {
+		return written()""", """	if req.ToolCall == nil || !readable || resp.HoldKind != pdp.HoldKindNoGrant {
 		return written()""", API, "TestTenRepeats"),
     ("M23", "the floor's cap leaves another rule's hold with nobody to ask", SRV, "limit = math.MaxInt32", "limit = min(limit, math.MaxInt32)", API, "TestWithNoFloorThePendingCap"),
-    ("M24", "a hold promises a grant its repeat will not find", G, "!ok || key != requestGrantKey(req) {", "!ok || key == \"\" {", API, "TestARepeatForAnotherPrincipal"),
+    ("M24", "a hold promises a grant its repeat will not find", G, "!ok || !covers(held, now) {", "!ok || held.ApprovalID == \"\" {", API, "TestARepeatThatCostsMore"),
     ("M25", "a token used by hand is never purged", MEM, 'm.status(k, now).State != GrantWaiting {', 'm.status(k, now).State == GrantExpired {', STORE, "TestTheMemoryStoreKeepsAGrant"),
     ("M26", "the record does not name the approval that opened the call", SRV, 'allowed["approval_id"] = resp.ApprovalID', "", API, "TestTheRecordNamesTheApproval"),
     ("M27", "the row outlives its token", "internal/approval/keys.go", "ExpiresAt: expiresAt}", "ExpiresAt: expiresAt.Add(time.Hour)}", APPROVAL, "TestAKeptGrantExpiresWithItsToken"),
@@ -94,6 +95,38 @@ MEMORY = [
     ("M29", "a used approval is applied again when its claim is lost", G, """		if !won {
 			continue
 		}""", "		_ = won", API, "TestATokenPresentedByHandAndARetry"),
+    ("C01", "a grant is applied whatever became of the circumstances", G, "if !covers(approved, now) {", "if approved.ApprovalID == \"\" {", API, "TestAGrantIsNotAppliedWhenTheCircumstances"),
+    ("C02", "another rule is the reported reason", CIRC, "now.HoldRules[0] != c.HoldRules[0] || ", "", APPROVAL, COVER),
+    ("C03", "one more rule holds the call", CIRC, " || !within(now.HoldRules, c.HoldRules) {", " {", APPROVAL, COVER),
+    ("C04", "a preview is now required", CIRC, "if now.RequirePreview && !c.RequirePreview {", "if false {", APPROVAL, COVER),
+    ("C05", "a signal is new", CIRC, "for _, s := range now.Signals {", "for _, s := range now.Signals[:0] {", APPROVAL, COVER),
+    ("C06", "a signal has another answer", CIRC, "was.name == s.name && was.value == s.value", "was.name == s.name", APPROVAL, COVER),
+    ("C07", "a signal is surer", CIRC, " && was.tenths >= s.tenths", "", APPROVAL, COVER),
+    ("C08", "the tools differ", CIRC, "!slices.Equal(now.Tools, c.Tools) || ", "", APPROVAL, COVER),
+    ("C09", "a domain is new", CIRC, "!within(now.Domains, c.Domains) || ", "", APPROVAL, COVER),
+    ("C10", "the model differs", CIRC, "now.Model != c.Model || ", "", APPROVAL, COVER),
+    ("C11", "the cost is higher", CIRC, " || now.CostUSD > c.CostUSD {", " {", APPROVAL, COVER),
+    ("C12", "the principal differs", CIRC, "if !slices.Equal(now.OnBehalfOf, c.OnBehalfOf) || ", "if ", APPROVAL, COVER),
+    ("C13", "the chain is no longer proven", CIRC, " || c.ChainProven && !now.ChainProven {", " {", APPROVAL, COVER),
+    ("C14", "the attestation is gone or another", CIRC, 'if c.Attested != "" && now.Attested != c.Attested {', "if false {", APPROVAL, COVER),
+    ("C15", "the identity source is weaker", CIRC, "return identityRank(now.IdentitySource) >= identityRank(c.IdentitySource)", "return true", APPROVAL, COVER),
+    ("C16", "better circumstances are asked about again", CIRC, "return identityRank(now.IdentitySource) >= identityRank(c.IdentitySource)", "return now.IdentitySource == c.IdentitySource", APPROVAL, COVER),
+    ("C17", "a row that cannot be read is compared", CIRC, "if !ok || !read || len(c.HoldRules) == 0 {", "if len(c.HoldRules) == 0 {", APPROVAL, "TestCircumstancesThatCannotBeRead"),
+    ("C18", "a grant checked under one policy set is applied under another", G, " || resp.PolicyVersion != held.PolicyVersion {", " {", API, "TestAPolicySetSwapped"),
+    ("C19", "the hold lists only the rule it reports", "internal/pdp/hold_rules.go", "return rules, set.Version()", "return rules[:min(1, len(rules))], set.Version()", API, "TestAGrantIsNotAppliedWhenTheCircumstances"),
+    ("C20", "the pending key leaves out the signals", CIRC, "for _, s := range c.Signals {", "for _, s := range c.Signals[:0] {", APPROVAL, ASKED),
+    ("C21", "the pending key leaves out how sure a signal is", CIRC, "		number(s.tenths)\n", "", APPROVAL, ASKED),
+    ("C22", "the pending key leaves out the rules", CIRC, "[][]string{c.HoldRules, ", "[][]string{", APPROVAL, ASKED),
+    ("C23", "the pending key leaves out the principals", CIRC, "c.Domains, c.OnBehalfOf} {", "c.Domains} {", APPROVAL, ASKED),
+    ("C24", "the pending key leaves out the domains", CIRC, "c.Tools, c.Domains, c.OnBehalfOf} {", "c.Tools, c.OnBehalfOf} {", APPROVAL, ASKED),
+    ("C25", "the pending key leaves out the tools", CIRC, "c.HoldRules, c.Tools, ", "c.HoldRules, ", APPROVAL, ASKED),
+    ("C26", "the pending key leaves out the model", CIRC, "toolCallDigest, c.Model, ", "toolCallDigest, ", APPROVAL, ASKED),
+    ("C27", "the pending key leaves out the attestation", CIRC, "c.Model, c.Attested, ", "c.Model, ", APPROVAL, ASKED),
+    ("C28", "the pending key leaves out the identity source", CIRC, "c.Attested, c.IdentitySource} {", "c.Attested} {", APPROVAL, ASKED),
+    ("C29", "the pending key leaves out the chain's proof", CIRC, "	flag(c.ChainProven)\n", "", APPROVAL, ASKED),
+    ("C30", "the pending key leaves out the preview", CIRC, "	flag(c.RequirePreview)\n", "", APPROVAL, ASKED),
+    ("C31", "the pending key moves with the cost", CIRC, "	flag(c.ChainProven)\n", "	flag(c.ChainProven)\n	number(int(c.CostUSD))\n", APPROVAL, ASKED),
+    ("C32", "one call fills the queue", "internal/store/memory.go", "if sameCall >= MaxPendingPerCall {", "if sameCall < 0 {", API, "TestOneCallWaitsInABounded"),
 ]
 POSTGRES = [
     ("P01", "a used token stays in the row", PG, "SET token = NULL, state = $2", "SET state = $2", STORE, "TestPgKeepsAGrant"),
@@ -104,6 +137,8 @@ POSTGRES = [
     ("P06", "the lookup ignores the key", PG, "WHERE grant_key = $1 AND", "WHERE $1::text IS NOT NULL AND", STORE, "TestPgKeepsAGrant"),
     ("P07", "two instances each allow the repeat", G, "won, err := s.approvals.Redeem(ctx, s.store, g.Token)", "won, err := true, error(nil)", STORE, "TestPgAGrantedCallRepeated"),
     ("P08", "a grant is decided although it could not be kept", "internal/store/pgstore.go", "if err := keepGrant(ctx, tx, id, *keep); err != nil {", "if err := tx.Commit(); err != nil {", STORE, "TestPgAGrantThatCannotBeKept|TestPgKeepsAGrant"),
+    ("P09", "one call fills the queue", "internal/store/pgstore.go", "chain, MaxPendingPerCall)", "chain, 1000000)", STORE, "TestPgBoundsTheQuestions"),
+    ("P10", "one principal's questions stop another's", "internal/store/pgstore.go", "ELSE '[]'::jsonb END = ` + chain + `::jsonb`", "ELSE '[]'::jsonb END IS NOT NULL AND ` + chain + `::jsonb IS NOT NULL`", STORE, "TestPgBoundsTheQuestions"),
 ]
 postgres = os.environ["MODE"] == "postgres"
 mutants = POSTGRES if postgres else MEMORY

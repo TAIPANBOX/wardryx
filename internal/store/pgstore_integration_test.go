@@ -798,6 +798,8 @@ func TestPgKeepsAGrantUntilItIsUsedCancelledOrExpires(t *testing.T) {
 
 func TestPgReturnsEveryWaitingGrant(t *testing.T) { manyGrantsAreAllWaiting(t, testDB(t)) }
 
+func TestPgBoundsTheQuestionsAboutOneCall(t *testing.T) { oneCallIsBounded(t, testDB(t)) }
+
 // A grant whose row cannot be written is not granted: the decision rolls back with it.
 func TestPgAGrantThatCannotBeKeptLeavesTheHoldPending(t *testing.T) {
 	p := testDB(t)

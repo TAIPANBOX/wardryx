@@ -91,6 +91,16 @@ func (p *Postgres) CreateApproval(ctx context.Context, a Approval) error {
 	return nil
 }
 
+// countSameCall is the query that counts the pending approvals of one call, whatever
+// circumstances each says. Its arguments are placeholders and never values.
+func countSameCall(agent, run, org, digest, chain string) string {
+	return `SELECT count(*) FROM approvals
+	        WHERE agent_id = ` + agent + `::text AND run_id = ` + run + `::text AND decision IS NULL
+	          AND COALESCE(context_json->>'org', '') = ` + org + `::text
+	          AND context_json->'tool_call'->>'digest' = ` + digest + `::text
+	          AND CASE jsonb_typeof(context_json->'on_behalf_of') WHEN 'array' THEN context_json->'on_behalf_of' ELSE '[]'::jsonb END = ` + chain + `::jsonb`
+}
+
 // CreateApprovalOnce writes a in one statement: the partial unique index on
 // (agent_id, run_id, pending_key) makes the key atomic across every wardryx on this
 // database, the way TryRedeem's primary key does, and the count in the same
@@ -110,6 +120,15 @@ func (p *Postgres) CreateApprovalOnce(ctx context.Context, a Approval, key strin
 		return Approval{}, PendingCreated, err
 	}
 	org, _ := a.Context["org"].(string)
+	stored, err := deepCopyContext(a.Context)
+	if err != nil {
+		return Approval{}, PendingCreated, err
+	}
+	digest := callDigest(Approval{Context: stored})
+	chain, err := json.Marshal(callChain(Approval{Context: stored}))
+	if err != nil {
+		return Approval{}, PendingCreated, fmt.Errorf("store: insert approval %q: %w", a.ApprovalID, err)
+	}
 	for attempt := 0; attempt < 2; attempt++ {
 		res, err := p.db.ExecContext(ctx,
 			`INSERT INTO approvals (approval_id, agent_id, run_id, requested_at, context_json, pending_key)
@@ -117,9 +136,10 @@ func (p *Postgres) CreateApprovalOnce(ctx context.Context, a Approval, key strin
 			 WHERE (SELECT count(*) FROM approvals
 			        WHERE agent_id = $2::text AND decision IS NULL
 			          AND COALESCE(context_json->>'org', '') = $7::text) < $8::bigint
+			   AND ($9::text = '' OR (`+countSameCall("$2", "$3", "$7", "$9", "$10")+`) < $11::bigint)
 			 ON CONFLICT (agent_id, run_id, pending_key) WHERE decision IS NULL AND pending_key IS NOT NULL
 			 DO NOTHING`,
-			a.ApprovalID, a.AgentID, a.RunID, a.RequestedAt, ctxJSON, key, org, limit)
+			a.ApprovalID, a.AgentID, a.RunID, a.RequestedAt, ctxJSON, key, org, limit, digest, chain, MaxPendingPerCall)
 		if err != nil {
 			return Approval{}, PendingCreated, fmt.Errorf("store: insert approval %q: %w", a.ApprovalID, err)
 		}
@@ -141,6 +161,15 @@ func (p *Postgres) CreateApprovalOnce(ctx context.Context, a Approval, key strin
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return Approval{}, PendingCreated, fmt.Errorf("store: read pending approval: %w", err)
+		}
+	}
+	if digest != "" {
+		var n int
+		if err := p.db.QueryRowContext(ctx, countSameCall("$1", "$2", "$3", "$4", "$5"), a.AgentID, a.RunID, org, digest, chain).Scan(&n); err != nil {
+			return Approval{}, PendingCreated, fmt.Errorf("store: count the pending approvals of a call: %w", err)
+		}
+		if n >= MaxPendingPerCall {
+			return Approval{}, PendingCallFull, nil
 		}
 	}
 	return Approval{}, PendingQueueFull, nil

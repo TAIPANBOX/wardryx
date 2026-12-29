@@ -32,7 +32,7 @@ const ContextKeyPreview = "preview"
 
 // ContextKeyRequirePreview is set in a hold's context when a matched policy
 // sets require_preview.
-const ContextKeyRequirePreview = "require_preview"
+const ContextKeyRequirePreview = approval.ContextKeyRequirePreview
 
 // The states a hold's preview can be in.
 const (

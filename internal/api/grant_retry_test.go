@@ -476,12 +476,14 @@ func TestApprovalDeliveryIsSaidOnHoldsAndOnAnAppliedGrantOnly(t *testing.T) {
 
 // A repeat that joins a row asked for another principal is told the truth: that row's
 // grant will not be applied to it.
-func TestARepeatForAnotherPrincipalIsNotPromisedTheOthersGrant(t *testing.T) {
+// A row is joined at a higher cost, since an estimate moves with every repeat, and the
+// answer says that a grant of the row will not open this one.
+func TestARepeatThatCostsMoreIsNotPromisedTheGrant(t *testing.T) {
 	h := newSigHarness(t, true, floorPol())
-	first := h.ask(t, call{chain: []string{"agent://acme.example/desk/alice"}})
-	second := h.ask(t, call{chain: []string{"agent://acme.example/desk/bob"}})
-	if first.ApprovalID != second.ApprovalID || first.ApprovalDelivery != deliveryRetry || second.ApprovalDelivery != deliveryToken {
-		t.Fatalf("first %+v, second %+v", first, second)
+	first := h.ask(t, call{cost: 1})
+	dearer := h.ask(t, call{cost: 2})
+	if first.ApprovalID != dearer.ApprovalID || first.ApprovalDelivery != deliveryRetry || dearer.ApprovalDelivery != deliveryToken {
+		t.Fatalf("first %+v, dearer %+v", first, dearer)
 	}
 }
 

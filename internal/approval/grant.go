@@ -42,7 +42,9 @@ func GrantKey(org, agentID, runID string, onBehalfOf []string, toolCallDigest st
 // the call's arguments were not truncated, is delivered at the retry. A request with no
 // call (a model call, an egress question) has nothing to tell its repeat from another
 // request of the same agent, and the digest of a truncated call does not cover its
-// arguments, so either would let one approval open something nobody read. Anything
+// arguments, so either would let one approval open something nobody read. A hold whose
+// circumstances cannot be read, one written before they were listed included, could
+// never be compared with its repeat. Anything
 // missing or malformed reads as not eligible, and the token is handed over as before.
 func GrantKeyOf(a store.Approval) (string, bool) {
 	call, ok := a.Context[ContextKeyToolCall].(map[string]any)
@@ -56,12 +58,12 @@ func GrantKeyOf(a store.Approval) (string, bool) {
 	if !ok || !validToolCallDigest(digest) {
 		return "", false
 	}
-	chain, ok := stringsFromContext(a.Context["on_behalf_of"])
+	c, ok := CircumstancesOf(a.Context)
 	if !ok {
 		return "", false
 	}
 	org, _ := a.Context["org"].(string)
-	return GrantKey(org, a.AgentID, a.RunID, chain, digest), true
+	return GrantKey(org, a.AgentID, a.RunID, c.OnBehalfOf, digest), true
 }
 
 // stringsFromContext reads a list of strings as it is before or after a round trip

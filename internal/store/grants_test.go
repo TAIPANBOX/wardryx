@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -156,4 +157,48 @@ func TestTheMemoryStoreKeepsAGrantUntilItIsUsedCancelledOrExpires(t *testing.T) 
 
 func TestTheMemoryStoreReturnsEveryWaitingGrant(t *testing.T) {
 	manyGrantsAreAllWaiting(t, NewMemory())
+}
+
+// oneCallIsBounded holds one call again and again, each time as another question.
+func oneCallIsBounded(t *testing.T, st Store) {
+	t.Helper()
+	ctx := context.Background()
+	hold := func(id, run, org, digest string, chain any) PendingOutcome {
+		t.Helper()
+		a := Approval{ApprovalID: id, AgentID: "agent://x/a", RunID: run, RequestedAt: time.Now().UTC(),
+			Context: map[string]any{"org": org, "on_behalf_of": chain, "tool_call": map[string]any{"digest": digest}}}
+		got, outcome, err := st.CreateApprovalOnce(ctx, a, "key-"+id, 1000)
+		if err != nil || (outcome == PendingCreated) != (got.ApprovalID == id) {
+			t.Fatalf("%s: %+v %v %v", id, got, outcome, err)
+		}
+		return outcome
+	}
+	var nobody []string
+	for i := range MaxPendingPerCall {
+		if out := hold(fmt.Sprintf("v%d", i), "r", "acme", "d", nobody); out != PendingCreated {
+			t.Fatalf("question %d: %v", i, out)
+		}
+	}
+	if out := hold("over", "r", "acme", "d", []string{}); out != PendingCallFull {
+		t.Fatalf("past the bound: %v, want PendingCallFull", out)
+	}
+	for id, out := range map[string]PendingOutcome{
+		"run": hold("run", "r2", "acme", "d", nobody), "org": hold("org", "r", "other", "d", nobody),
+		"call": hold("call", "r", "acme", "d2", nobody), "none": hold("none", "r", "acme", "", nobody),
+		"none2": hold("none2", "r", "acme", "", nobody), "chain": hold("chain", "r", "acme", "d", []string{"user://x/bob"}),
+	} {
+		if out != PendingCreated {
+			t.Errorf("another %s is stopped by the bound of the first call: %v", id, out)
+		}
+	}
+	if _, err := st.DecideApproval(ctx, "v0", "deny", "key:x", "", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if out := hold("freed", "r", "acme", "d", nobody); out != PendingCreated {
+		t.Errorf("an answered row did not free its place: %v", out)
+	}
+}
+
+func TestTheMemoryStoreBoundsTheQuestionsAboutOneCall(t *testing.T) {
+	oneCallIsBounded(t, NewMemory())
 }

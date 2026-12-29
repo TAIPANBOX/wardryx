@@ -26,6 +26,33 @@ Feature: A granted call goes through when the agent repeats it
     # -> internal/api:TestTheSameCallInAnotherOrgIsNotOpened
     # -> internal/approval:TestTheGrantKeyTellsEveryPartApart
 
+  Scenario: The same call after things got worse
+    Given a granted call is waiting for its repeat
+    When it is repeated under a new or surer signal, held by another rule, for a new domain or model, or by an agent known less well
+    Then it is held for a person of its own, and the grant stays for what it was given for
+    # -> internal/api:TestAGrantIsNotAppliedWhenTheCircumstancesGotWorse
+    # -> internal/api:TestAPolicyEditedAfterTheGrantAsksAgainOnlyWhenItHoldsTheCallDifferently
+    # -> internal/approval:TestAGrantCoversTheSameAndTheBetterAndNothingElse
+
+  Scenario: The same call after nothing got worse
+    Given a granted call is waiting for its repeat
+    When only counters, answer ids or a sliver of probability moved, or things got better
+    Then the grant is applied
+    # -> internal/api:TestAGrantIsAppliedWhenNothingGotWorse
+
+  Scenario: Things got worse before anybody answered
+    Given a tool call is waiting for a person
+    When it is repeated in other circumstances
+    Then a second approval says the present ones, and one call never waits in more than eight
+    # -> internal/api:TestARepeatInWorseCircumstancesBeforeTheDecisionIsItsOwnRow
+    # -> internal/api:TestOneCallWaitsInABoundedNumberOfRowsWhateverChangesAboutIt
+
+  Scenario: What a person approved cannot be read back
+    Given a granted call whose row lacks part of what it was held under
+    When the agent repeats it
+    Then it is held again
+    # -> internal/api:TestARowThatCannotBeComparedIsNotApplied
+
   Scenario: A call nobody could read in full keeps nothing
     Given a hold with no tool call, or of a call whose arguments were truncated
     When a person grants it

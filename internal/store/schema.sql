@@ -21,7 +21,7 @@ ALTER TABLE approvals ADD COLUMN IF NOT EXISTS context_json JSONB NOT NULL DEFAU
 -- row decided before the column existed, and when no text was sent.
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS decided_by_label TEXT;
 
--- The call a hold of the floor is about (approval.PendingKey), which keeps a
+-- The question a held tool call puts to a person (approval.PendingKey), which keeps a
 -- repeated call to one pending row (CLAUDE.md invariant 48). A column of its own
 -- rather than an expression over context_json: a database may already hold
 -- identical pending rows, and an index over them would fail at this line, which is

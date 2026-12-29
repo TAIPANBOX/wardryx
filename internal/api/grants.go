@@ -64,13 +64,13 @@ func (s *Server) keepsGrants() bool {
 }
 
 // deliveryOf says how a grant of held would reach this request's repeat. It is "retry"
-// only when the grant will be kept under the very key the repeat looks for, so an
-// answer never promises a delivery that cannot happen.
-func (s *Server) deliveryOf(held store.Approval, req pdp.DecideRequest) string {
+// only when the grant will be kept and covers this request as it is now, so an answer
+// never promises a delivery that cannot happen.
+func (s *Server) deliveryOf(held store.Approval, now map[string]any) string {
 	if held.ApprovalID == "" || !s.keepsGrants() {
 		return deliveryToken
 	}
-	if key, ok := approval.GrantKeyOf(held); !ok || key != requestGrantKey(req) {
+	if _, ok := approval.GrantKeyOf(held); !ok || !covers(held, now) {
 		return deliveryToken
 	}
 	return deliveryRetry
@@ -82,15 +82,29 @@ func requestGrantKey(req pdp.DecideRequest) string {
 	return approval.GrantKey(req.Org, req.AgentID, req.RunID, req.OnBehalfOf, req.ToolCall.Digest())
 }
 
+// covers reports whether what a person approved in a covers a request held with the
+// context now. What cannot be read on either side covers nothing.
+func covers(a store.Approval, now map[string]any) bool {
+	approved, ok := approval.CircumstancesOf(a.Context)
+	if !ok {
+		return false
+	}
+	present, ok := approval.CircumstancesOf(now)
+	return ok && approved.Cover(present)
+}
+
 // applyWaitingGrant looks for a kept grant that opens req, which was held with no token
 // presented, and claims its one use. It returns the allow and the approval that gave it,
 // or ok false when nothing fits, and then the hold stands as it was.
 //
-// Every waiting grant is tried: one that does not fit this request (a lower cost, other
-// tools) is left for the request it does fit, and must not hide the next. Only an allow
-// that an approval produced counts, so a policy set swapped in between, or a deny for a
-// token over its cost, changes nothing here.
-func (s *Server) applyWaitingGrant(ctx context.Context, req pdp.DecideRequest) (pdp.DecideResponse, string, bool, error) {
+// now is the context req was held with. The client did not choose to present this grant,
+// so it is held to more than a presented token is: the approval's row must cover the
+// request as it is now (approval.Circumstances), and the token must then open it through
+// the engine as any token does. Every waiting grant is tried: one that does not fit is
+// left for the request it does fit, and must not hide the next. Only an allow that an
+// approval produced under the policy set that held req counts, so a set swapped in
+// between changes nothing here.
+func (s *Server) applyWaitingGrant(ctx context.Context, req pdp.DecideRequest, held pdp.DecideResponse, now map[string]any) (pdp.DecideResponse, string, bool, error) {
 	if !s.keepsGrants() || req.ToolCall == nil {
 		return pdp.DecideResponse{}, "", false, nil
 	}
@@ -99,10 +113,17 @@ func (s *Server) applyWaitingGrant(ctx context.Context, req pdp.DecideRequest) (
 		return pdp.DecideResponse{}, "", false, err
 	}
 	for _, g := range grants {
+		approved, err := s.store.GetApproval(ctx, g.ApprovalID)
+		if err != nil {
+			return pdp.DecideResponse{}, "", false, err
+		}
+		if !covers(approved, now) {
+			continue
+		}
 		withToken := req
 		withToken.ApprovalToken = g.Token
 		resp := s.engine.Decide(withToken)
-		if resp.Decision != pdp.Allow || !resp.ApprovalTokenRequired {
+		if resp.Decision != pdp.Allow || !resp.ApprovalTokenRequired || resp.PolicyVersion != held.PolicyVersion {
 			continue
 		}
 		won, err := s.approvals.Redeem(ctx, s.store, g.Token)

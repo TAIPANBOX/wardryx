@@ -501,24 +501,6 @@ func newPending(agentID, runID string, tools []string, context map[string]any) (
 	}, nil
 }
 
-// PendingKey names the call a pending hold is about: a sha-256 over a
-// fixed tag, then the org and the call's digest, each with its length. The agent
-// and the run are columns beside it. The org is folded in because a call held in
-// one org is not the same hold as the same call held in another: an org's admin
-// sees and decides its own approvals only (invariant 37), so a row shared across
-// two would leave one of them a hold nobody it can reach may answer.
-func PendingKey(org, toolCallDigest string) string {
-	h := sha256.New()
-	h.Write([]byte("wardryx.pending-call.v1"))
-	var n [8]byte
-	for _, f := range []string{org, toolCallDigest} {
-		binary.BigEndian.PutUint64(n[:], uint64(len(f)))
-		h.Write(n[:])
-		h.Write([]byte(f))
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
 // Decide resolves a pending approval as granted or denied. On "deny", no
 // secret is needed and the returned token is empty. On "grant", it mints an
 // approval_token bound to the approval's original (agent_id, run_id,

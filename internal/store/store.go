@@ -122,7 +122,16 @@ const (
 	PendingExisting
 	// PendingQueueFull: the agent is at its limit, and nothing was written.
 	PendingQueueFull
+	// PendingCallFull: the call already waits in MaxPendingPerCall approvals, and
+	// nothing was written.
+	PendingCallFull
 )
+
+// MaxPendingPerCall is how many approvals of one call (one agent, run, org, principal
+// chain and call digest) may be pending at once. A call held again in other circumstances
+// is a question of its own (approval.PendingKey), and this is what keeps a caller whose
+// signals change at every repeat from filling the queue with one call.
+const MaxPendingPerCall = 8
 
 // Preview is what a person deciding a held tool call is shown of its arguments,
 // sealed to the console's preview key (internal/previewseal; CLAUDE.md
@@ -247,7 +256,9 @@ type Store interface {
 	// PendingExisting. When the agent already has limit approvals pending in the
 	// org a.Context["org"] names, nothing is written and the zero Approval is
 	// returned, with PendingQueueFull. Otherwise a is written and returned, with
-	// PendingCreated. A repeat of a pending call is told as such even when the
+	// PendingCreated. When a carries a tool call that already waits in
+	// MaxPendingPerCall approvals under other keys, nothing is written either and
+	// the outcome is PendingCallFull. A repeat of a pending call is told as such even when the
 	// agent is at its limit: it adds nothing.
 	//
 	// An approval that has been decided no longer counts, so the same call held
