@@ -1,0 +1,159 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+)
+
+// grantStoreContract is what both stores do with a grant kept for the retry of its call
+// (CLAUDE.md invariant 59). setNow moves the clock expiry is read against, and tokenOf
+// reads the raw row, so a token left behind is seen where it lies.
+func grantStoreContract(t *testing.T, st Store, setNow func(time.Time), tokenOf func(id string) string) {
+	ctx := context.Background()
+	base := time.Now().UTC()
+	hold := func(id string) {
+		t.Helper()
+		if err := st.CreateApproval(ctx, Approval{ApprovalID: id, AgentID: "agent://a", RunID: "r", RequestedAt: base, Context: map[string]any{"org": "acme"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keep := func(id, key string, ttl time.Duration) error {
+		_, err := st.GrantApproval(ctx, id, "key:x", "Alice", base,
+			Grant{ApprovalID: id, Key: key, Token: "tok-" + id, RedemptionKey: "red-" + id, ExpiresAt: base.Add(ttl)})
+		return err
+	}
+	state := func(id, want string) {
+		t.Helper()
+		if g, err := st.GetGrant(ctx, id); err != nil || g.State != want {
+			t.Fatalf("grant %s reads %q, %v; want %q", id, g.State, err, want)
+		}
+	}
+	waiting := func(key string, want ...string) {
+		t.Helper()
+		got, err := st.WaitingGrants(ctx, key)
+		if err != nil || len(got) != len(want) {
+			t.Fatalf("under %q: %d grant(s) %v, want %v", key, len(got), err, want)
+		}
+		for i, g := range got {
+			if g.ApprovalID != want[i] || g.Token != "tok-"+want[i] || g.Key != key || g.RedemptionKey != "red-"+want[i] || g.ExpiresAt.IsZero() {
+				t.Fatalf("under %q, grant %d is %+v, want %s", key, i, g, want[i])
+			}
+		}
+	}
+
+	// The decision and the grant are one write.
+	for _, id := range []string{"g1", "g2", "g3", "denied"} {
+		hold(id)
+	}
+	if err := keep("g1", "k", 2*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := st.GetApproval(ctx, "g1"); err != nil || a.Decision != "grant" || a.DecidedBy != "key:x" || a.DecidedByLabel != "Alice" {
+		t.Fatalf("the decision was not written with its grant: %+v %v", a, err)
+	}
+	if err := keep("g1", "k", time.Hour); !errors.Is(err, ErrAlreadyDecided) {
+		t.Fatalf("a second grant: %v", err)
+	}
+	if err := keep("none", "k", time.Hour); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a grant of nothing: %v", err)
+	}
+	if _, err := st.DecideApproval(ctx, "denied", "deny", "key:x", "", base); err != nil {
+		t.Fatal(err)
+	}
+	if err := keep("denied", "k", time.Hour); !errors.Is(err, ErrAlreadyDecided) {
+		t.Fatalf("a grant over a denial: %v", err)
+	}
+	for _, id := range []string{"none", "denied"} {
+		if _, err := st.GetGrant(ctx, id); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("a grant was kept for %s: %v", id, err)
+		}
+	}
+	// By key, the earliest to expire first.
+	if err := keep("g2", "k", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := keep("g3", "other", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	waiting("k", "g2", "g1")
+	waiting("other", "g3")
+	waiting("nothing")
+	state("g1", GrantWaiting)
+
+	// Settled once, and the token goes with it.
+	if err := st.SettleGrant(ctx, "g2", GrantCancelled, "key:y", base.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SettleGrant(ctx, "g2", GrantRedeemed, "", base.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if g, _ := st.GetGrant(ctx, "g2"); g.State != GrantCancelled || g.SettledBy != "key:y" || g.SettledAt.Sub(base.Add(time.Second)).Abs() > time.Millisecond {
+		t.Fatalf("the first settlement did not stand: %+v", g)
+	}
+	if tok := tokenOf("g2"); tok != "" {
+		t.Fatalf("a settled grant still holds %q", tok)
+	}
+	waiting("k", "g1")
+	if err := st.SettleGrant(ctx, "none", GrantRedeemed, "", base); err != nil {
+		t.Fatalf("settling nothing: %v", err)
+	}
+
+	// A use claimed by the token itself reads as redeemed, and its token is purged.
+	if ok, err := st.TryRedeem(ctx, "red-g3"); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	state("g3", GrantRedeemed)
+	state("g1", GrantWaiting)
+	if n, err := st.PurgeGrants(ctx); err != nil || n != 1 || tokenOf("g3") != "" || tokenOf("g1") == "" {
+		t.Fatalf("the purge of a used token dropped %d, %v; g3 holds %q, g1 %q", n, err, tokenOf("g3"), tokenOf("g1"))
+	}
+
+	// Past its time it is not handed out, purged or not.
+	setNow(base.Add(3 * time.Minute))
+	waiting("k")
+	state("g1", GrantExpired)
+	state("g2", GrantCancelled)
+	state("g3", GrantRedeemed)
+	if tokenOf("g1") == "" {
+		t.Fatal("setup: the token went before the purge")
+	}
+	if n, err := st.PurgeGrants(ctx); err != nil || n != 1 || tokenOf("g1") != "" {
+		t.Fatalf("the purge of an expired token dropped %d, %v; it holds %q", n, err, tokenOf("g1"))
+	}
+	all, err := st.ListGrants(ctx)
+	if err != nil || len(all) != 3 || all[0].ApprovalID != "g1" || all[0].State != GrantExpired || all[2].State != GrantRedeemed {
+		t.Fatalf("the list is %+v, %v", all, err)
+	}
+	setNow(base)
+}
+
+// manyGrantsAreAllWaiting: no bound hides a grant from the call it may fit.
+func manyGrantsAreAllWaiting(t *testing.T, st Store) {
+	ctx := context.Background()
+	base := time.Now().UTC()
+	for i := 0; i < 60; i++ {
+		id := "m" + time.Duration(i).String()
+		if err := st.CreateApproval(ctx, Approval{ApprovalID: id, AgentID: "agent://a", RunID: "r", RequestedAt: base}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.GrantApproval(ctx, id, "key:x", "", base, Grant{Key: "many", Token: "t", RedemptionKey: id, ExpiresAt: base.Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := st.WaitingGrants(ctx, "many"); err != nil || len(got) != 60 {
+		t.Fatalf("%d of 60 waiting grants were returned, %v", len(got), err)
+	}
+}
+
+func TestTheMemoryStoreKeepsAGrantUntilItIsUsedCancelledOrExpires(t *testing.T) {
+	m := NewMemory()
+	now := time.Now().UTC()
+	m.SetClock(func() time.Time { return now })
+	grantStoreContract(t, m, func(at time.Time) { now = at }, func(id string) string { return m.grants[id].Token })
+}
+
+func TestTheMemoryStoreReturnsEveryWaitingGrant(t *testing.T) {
+	manyGrantsAreAllWaiting(t, NewMemory())
+}

@@ -207,9 +207,15 @@ func (p *Postgres) ListPendingApprovals(ctx context.Context) ([]Approval, error)
 }
 
 func (p *Postgres) DecideApproval(ctx context.Context, id, decision, decidedBy, label string, decidedAt time.Time) (Approval, error) {
-	// The decision and the deletion of the hold's sealed preview are one
-	// transaction, so no decided hold keeps a preview and no failed decision
-	// loses one (invariant 51).
+	return p.decide(ctx, id, decision, decidedBy, label, decidedAt, nil)
+}
+
+// decide writes a decision and, with keep set, the grant kept for its retry
+// (invariant 59).
+func (p *Postgres) decide(ctx context.Context, id, decision, decidedBy, label string, decidedAt time.Time, keep *Grant) (Approval, error) {
+	// The decision, the deletion of the hold's sealed preview and the kept grant are
+	// one transaction, so no decided hold keeps a preview, no failed decision loses
+	// one (invariant 51), and no grant is kept for a decision that was not written.
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Approval{}, fmt.Errorf("store: decide approval %q: %w", id, err)
@@ -239,6 +245,11 @@ func (p *Postgres) DecideApproval(ctx context.Context, id, decision, decidedBy, 
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM approval_previews WHERE approval_id = $1`, id); err != nil {
 		return Approval{}, fmt.Errorf("store: decide approval %q: delete its preview: %w", id, err)
+	}
+	if keep != nil {
+		if err := keepGrant(ctx, tx, id, *keep); err != nil {
+			return Approval{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return Approval{}, fmt.Errorf("store: decide approval %q: %w", id, err)

@@ -36,49 +36,50 @@ type jwsHeader struct {
 // mintV3 signs the claims as a v3 token. The header's kid is the one Current
 // reported; when Sign answers with a different kid the key moved between the
 // two calls, and the token is signed again under the kid that answered. A
-// second move fails the grant.
-func mintV3(ctx context.Context, signer Signer, c claims, ttl time.Duration) (string, error) {
+// second move fails the grant. The second value is when the token expires.
+func mintV3(ctx context.Context, signer Signer, c claims, ttl time.Duration) (string, time.Time, error) {
 	nonce, err := randomNonce()
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	c.V = claimsVersion3
 	c.Nonce = nonce
 	c.Exp = time.Now().Add(ttl).Unix()
+	expiresAt := time.Unix(c.Exp, 0).UTC()
 	if c.ToolCallDigest != "" && !validToolCallDigest(c.ToolCallDigest) {
-		return "", ErrToolCallContext
+		return "", time.Time{}, ErrToolCallContext
 	}
 	kid, err := signer.Current(ctx)
 	if err != nil || kid == "" {
-		return "", fmt.Errorf("%w: no current key", ErrSigner)
+		return "", time.Time{}, fmt.Errorf("%w: no current key", ErrSigner)
 	}
 	payload, err := json.Marshal(c)
 	if err != nil {
-		return "", fmt.Errorf("approval: marshal claims: %w", err)
+		return "", time.Time{}, fmt.Errorf("approval: marshal claims: %w", err)
 	}
 	body := base64.RawURLEncoding.EncodeToString(payload)
 	for attempt := 0; attempt < 2; attempt++ {
 		hdr, err := json.Marshal(jwsHeader{Alg: jwsAlg, Kid: kid, Typ: jwsType})
 		if err != nil {
-			return "", fmt.Errorf("approval: marshal header: %w", err)
+			return "", time.Time{}, fmt.Errorf("approval: marshal header: %w", err)
 		}
 		input := base64.RawURLEncoding.EncodeToString(hdr) + "." + body
 		signed, sig, err := signer.Sign(ctx, []byte(input))
 		if err != nil {
-			return "", fmt.Errorf("%w: %v", ErrSigner, err)
+			return "", time.Time{}, fmt.Errorf("%w: %v", ErrSigner, err)
 		}
 		if signed == kid {
 			if len(sig) != rawSigLength {
-				return "", fmt.Errorf("%w: a signature of %d bytes is not ES256", ErrSigner, len(sig))
+				return "", time.Time{}, fmt.Errorf("%w: a signature of %d bytes is not ES256", ErrSigner, len(sig))
 			}
-			return input + "." + base64.RawURLEncoding.EncodeToString(lowS(sig)), nil
+			return input + "." + base64.RawURLEncoding.EncodeToString(lowS(sig)), expiresAt, nil
 		}
 		if signed == "" {
-			return "", fmt.Errorf("%w: a signature without a kid", ErrSigner)
+			return "", time.Time{}, fmt.Errorf("%w: a signature without a kid", ErrSigner)
 		}
 		kid = signed
 	}
-	return "", fmt.Errorf("%w: the signing key moved twice during one grant", ErrSigner)
+	return "", time.Time{}, fmt.Errorf("%w: the signing key moved twice during one grant", ErrSigner)
 }
 
 // b64urlAlphabet is every character a v3 segment may hold.

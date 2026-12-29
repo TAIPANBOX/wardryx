@@ -21,7 +21,8 @@
 #      approval.DecideWith.
 #   2. Outside internal/store, DecideApproval is called only by approval.DecideWith
 #      and by handleApprovalWithdraw with store.DecisionWithdrawn, and
-#      ExpireApprovals only by expireHolds.
+#      ExpireApprovals only by expireHolds. GrantApproval, which decides and keeps
+#      the grant for its retry (invariant 59), only by approval.DecideWith.
 #   3. handleApprovalWithdraw is registered with requireAuth, refuses an admin key
 #      before it reads the body, binds the agent to the key, and compares the
 #      hold's agent, run and org with the caller's.
@@ -105,7 +106,7 @@ if not go_files:
 func_re = re.compile(r"^func .*$", re.M)
 for p in go_files:
     text = code(p)
-    for m in re.finditer(r"\.(DecideApproval|ExpireApprovals)\(", text):
+    for m in re.finditer(r"\.(DecideApproval|GrantApproval|ExpireApprovals)\(", text):
         calls += 1
         heads = [h for h in func_re.finditer(text, 0, m.start())]
         fn = heads[-1].group(0) if heads else "(top level)"
@@ -113,6 +114,8 @@ for p in go_files:
         if m.group(1) == "DecideApproval":
             ok = (str(p) == "internal/approval/keys.go" and fn.startswith("func DecideWith(")) or \
                  (str(p) == "internal/api/hold_close.go" and fn.startswith("func (s *Server) handleApprovalWithdraw(") and "store.DecisionWithdrawn" in line)
+        elif m.group(1) == "GrantApproval":
+            ok = str(p) == "internal/approval/keys.go" and fn.startswith("func DecideWith(")
         else:
             ok = str(p) == "internal/api/hold_close.go" and fn.startswith("func (s *Server) expireHolds(")
         if not ok:

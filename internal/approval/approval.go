@@ -466,13 +466,13 @@ func Request(ctx context.Context, st store.Store, agentID, runID string, tools [
 	return a, nil
 }
 
-// RequestOnce is Request for a hold of the floor (when_no_grant), whose queue is
-// kept bounded for an agent that repeats itself: a call already pending returns
-// that approval, and past limit pending approvals nothing is written. outcome says
+// RequestOnce is Request for a hold of a tool call, whose queue is kept bounded for
+// an agent that repeats itself: a call already pending returns that approval, and
+// past limit pending approvals nothing is written. outcome says
 // which, and the decision itself never depends on it: the verdict and the reason
 // are Decide's, so a replay reproduces them whatever the queue was doing. This is
 // a deduplication of what is written, not state between a hold and its resolution
-// (invariant 7): the token stays the only thing a grant hands over.
+// (invariant 7).
 func RequestOnce(ctx context.Context, st store.Store, agentID, runID string, tools []string, context map[string]any, key string, limit int) (store.Approval, store.PendingOutcome, error) {
 	a, err := newPending(agentID, runID, tools, context)
 	if err != nil {
@@ -501,7 +501,7 @@ func newPending(agentID, runID string, tools []string, context map[string]any) (
 	}, nil
 }
 
-// PendingKey names the call a pending hold of the floor is about: a sha-256 over a
+// PendingKey names the call a pending hold is about: a sha-256 over a
 // fixed tag, then the org and the call's digest, each with its length. The agent
 // and the run are columns beside it. The org is folded in because a call held in
 // one org is not the same hold as the same call held in another: an org's admin
@@ -544,6 +544,10 @@ const ContextKeyToolCall = "tool_call"
 
 // ContextKeyDigest is the digest's key inside the ContextKeyToolCall entry.
 const ContextKeyDigest = "digest"
+
+// ContextKeyTruncated is the entry of the tool-call record that says the enforcement
+// point could not send the call's arguments whole.
+const ContextKeyTruncated = "arguments_truncated"
 
 // toolCallDigestFromContext reads the digest the hold bound. No tool_call
 // entry means the held request carried none: "" and no error. An entry that is

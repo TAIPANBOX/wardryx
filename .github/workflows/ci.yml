@@ -123,6 +123,13 @@ jobs:
       - name: an approval is claimed in one place
         run: ./scripts/redemption-has-one-door.sh
 
+      # Invariant 59: the token kept for a retry is a live credential, and a status
+      # query or a DTO that starts to carry it turns no behaviour test red.
+      - name: a kept grant's token has one reader
+        run: ./scripts/grant-token-has-one-reader.sh
+      - name: every named fault of the kept grant is caught by a test
+        run: ./scripts/grant-mutants.sh
+
       # Every session reads CLAUDE.md whole before its first word, so it lists
       # the invariants and docs/invariants holds their text (invariant 58).
       - name: CLAUDE.md is an index of the invariants
@@ -179,3 +186,7 @@ jobs:
         # One package at a time, because they share one database, and uncached,
         # because internal/manifest starts a binary go test cannot see change.
         run: go test -count=1 -p 1 -tags integration ./internal/store/ ./internal/agenttoken/ ./internal/manifest/
+      - name: every named fault of the kept grant in Postgres is caught by a test
+        env:
+          DATABASE_URL: postgres://wardryx:wardryx@localhost:5432/wardryx_test?sslmode=disable
+        run: ./scripts/grant-mutants.sh postgres

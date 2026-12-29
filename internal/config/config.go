@@ -153,6 +153,12 @@ type Config struct {
 	// api.ParseHoldTTL reads the rest, and serve refuses to start on what it
 	// refuses.
 	HoldTTL string
+	// GrantDelivery is WARDRYX_GRANT_DELIVERY: whether a grant of a tool call is kept
+	// and applied at the retry of the call ("retry") or only handed over as a token
+	// ("token") (invariant 59). Unset is api.DefaultGrantDelivery;
+	// api.ParseGrantDelivery reads the rest, and serve refuses to start on what it
+	// refuses.
+	GrantDelivery string
 }
 
 // FromEnv reads every WARDRYX_* variable once. Call it a single time per
@@ -193,6 +199,7 @@ func FromEnv() Config {
 		PreviewRecipient:                    os.Getenv("WARDRYX_PREVIEW_RECIPIENT"),
 		PreviewTTL:                          os.Getenv("WARDRYX_PREVIEW_TTL"),
 		HoldTTL:                             os.Getenv("WARDRYX_HOLD_TTL"),
+		GrantDelivery:                       os.Getenv("WARDRYX_GRANT_DELIVERY"),
 	}
 }
 

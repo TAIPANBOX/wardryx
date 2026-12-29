@@ -576,3 +576,15 @@ func TestServeRefusesAPendingCapItCannotRead(t *testing.T) {
 		t.Fatal("serve started on a cap it could not read")
 	}
 }
+
+func TestTheStartSaysHowAGrantedCallReachesItsAgent(t *testing.T) {
+	kept := grantDeliveryNotice("retry", true)
+	if !strings.Contains(kept, "applied once when the agent repeats the same call") {
+		t.Errorf("the default: %q", kept)
+	}
+	for _, line := range []string{grantDeliveryNotice("token", true), grantDeliveryNotice("retry", false), grantDeliveryNotice("token", false)} {
+		if !strings.Contains(line, "no grant is kept") || line == kept {
+			t.Errorf("nothing is kept here, and the start says %q", line)
+		}
+	}
+}

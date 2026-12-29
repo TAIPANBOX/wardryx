@@ -8,10 +8,12 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -35,7 +37,7 @@ func testDB(t *testing.T) *Postgres {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	if _, err := p.db.Exec(`TRUNCATE approvals, approval_redemptions, policies, agent_proof_replays, approval_previews`); err != nil {
+	if _, err := p.db.Exec(`TRUNCATE approvals, approval_redemptions, policies, agent_proof_replays, approval_previews, approval_grants`); err != nil {
 		t.Fatalf("truncate: %v", err)
 	}
 	t.Cleanup(func() { p.Close() })
@@ -771,6 +773,49 @@ func TestPgKeepsAPreviewUntilItIsDecidedOrExpires(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+// Invariant 59 on a real Postgres.
+func TestPgKeepsAGrantUntilItIsUsedCancelledOrExpires(t *testing.T) {
+	p := testDB(t)
+	// As for the previews: the rows are moved, not the clock.
+	var shifted time.Duration
+	base := time.Now().UTC()
+	grantStoreContract(t, p, func(at time.Time) {
+		d := at.Sub(base) - shifted
+		shifted += d
+		if _, err := p.db.Exec(`UPDATE approval_grants SET expires_at = expires_at - make_interval(secs => $1)`, d.Seconds()); err != nil {
+			t.Fatal(err)
+		}
+	}, func(id string) string {
+		var tok sql.NullString
+		if err := p.db.QueryRow(`SELECT token FROM approval_grants WHERE approval_id = $1`, id).Scan(&tok); err != nil {
+			t.Fatal(err)
+		}
+		return tok.String
+	})
+}
+
+func TestPgReturnsEveryWaitingGrant(t *testing.T) { manyGrantsAreAllWaiting(t, testDB(t)) }
+
+// A grant whose row cannot be written is not granted: the decision rolls back with it.
+func TestPgAGrantThatCannotBeKeptLeavesTheHoldPending(t *testing.T) {
+	p := testDB(t)
+	ctx := context.Background()
+	if err := p.CreateApproval(ctx, Approval{ApprovalID: "ap1", AgentID: "agent://a", RunID: "r", RequestedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.db.Exec(`INSERT INTO approval_grants (approval_id, grant_key, redemption_key, expires_at) VALUES ('ap1', 'k', 'x', now())`); err != nil {
+		t.Fatal(err)
+	}
+	const secret = "a-live-token"
+	_, err := p.GrantApproval(ctx, "ap1", "key:x", "", time.Now(), Grant{Key: "k", Token: secret, RedemptionKey: "r", ExpiresAt: time.Now().Add(time.Hour)})
+	if err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatalf("the write that had to fail answered %v", err)
+	}
+	if a, err := p.GetApproval(ctx, "ap1"); err != nil || !a.Pending() {
+		t.Fatalf("the hold reads %q, %v: it was decided with no grant kept", a.Decision, err)
+	}
 }
 
 // Invariant 52 on a real Postgres: the same contracts Memory is held to, plus the

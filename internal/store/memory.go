@@ -34,8 +34,10 @@ type Memory struct {
 	pendingCall map[pendingCallKey]string
 	// previews are the sealed previews by approval id (invariant 51).
 	previews map[string]Preview
-	// now is the clock a preview's expiry is read against; time.Now unless a
-	// test sets it.
+	// grants are the kept grants by approval id (invariant 59).
+	grants map[string]keptGrant
+	// now is the clock the expiry of a preview and of a grant is read against;
+	// time.Now unless a test sets it.
 	now func() time.Time
 }
 
@@ -52,6 +54,7 @@ func NewMemory() *Memory {
 		policyByID:  make(map[string]PolicyRecord),
 		pendingCall: make(map[pendingCallKey]string),
 		previews:    make(map[string]Preview),
+		grants:      make(map[string]keptGrant),
 		now:         time.Now,
 	}
 }
@@ -216,6 +219,29 @@ func (m *Memory) ListPendingApprovals(_ context.Context) ([]Approval, error) {
 func (m *Memory) DecideApproval(_ context.Context, id, decision, decidedBy, label string, decidedAt time.Time) (Approval, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	a, err := m.decide(id, decision, decidedBy, label, decidedAt)
+	if err != nil {
+		return Approval{}, err
+	}
+	return copyOut(a)
+}
+
+// GrantApproval decides and keeps the grant under one lock (invariant 59).
+func (m *Memory) GrantApproval(_ context.Context, id, decidedBy, label string, decidedAt time.Time, g Grant) (Approval, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a, err := m.decide(id, "grant", decidedBy, label, decidedAt)
+	if err != nil {
+		return Approval{}, err
+	}
+	g.ApprovalID = id
+	m.grants[id] = keptGrant{Grant: g}
+	return copyOut(a)
+}
+
+// decide writes a decision under the lock its caller holds, and returns the store's
+// own row: the caller copies it.
+func (m *Memory) decide(id, decision, decidedBy, label string, decidedAt time.Time) (Approval, error) {
 	a, ok := m.byID[id]
 	if !ok {
 		return Approval{}, fmt.Errorf("%w: %s", ErrNotFound, id)
@@ -231,7 +257,7 @@ func (m *Memory) DecideApproval(_ context.Context, id, decision, decidedBy, labe
 	// Under the same lock as the decision, as Postgres does it in one
 	// transaction (invariant 51).
 	delete(m.previews, id)
-	return copyOut(a)
+	return a, nil
 }
 
 // ExpireApprovals closes the pending approvals requested at or before
@@ -302,7 +328,8 @@ func (m *Memory) PurgePreviews(_ context.Context) (int64, error) {
 	return n, nil
 }
 
-// SetClock sets the clock a preview's expiry is read against. For tests.
+// SetClock sets the clock the expiry of a preview and of a grant is read against.
+// For tests.
 func (m *Memory) SetClock(now func() time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

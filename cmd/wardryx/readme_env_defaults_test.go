@@ -56,6 +56,7 @@ func codeDefaults(t *testing.T) map[string]string {
 	// What serve does with the two preview variables: buildPreview reads them.
 	_, previewTTL, _ := buildPreview(cfg)
 	holdTTL, _ := api.ParseHoldTTL(cfg.HoldTTL)
+	grantDelivery, _ := api.ParseGrantDelivery(cfg.GrantDelivery)
 	return map[string]string{
 		"WARDRYX_ADDR":                                    orDefault(cfg.Addr, serveAddrFallback(t)),
 		"WARDRYX_KEYS":                                    cfg.Keys,
@@ -90,6 +91,7 @@ func codeDefaults(t *testing.T) map[string]string {
 		"WARDRYX_PREVIEW_RECIPIENT":                       cfg.PreviewRecipient,
 		"WARDRYX_PREVIEW_TTL":                             previewTTL.String(),
 		"WARDRYX_HOLD_TTL":                                holdTTL.String(),
+		"WARDRYX_GRANT_DELIVERY":                          grantDelivery,
 	}
 }
 
