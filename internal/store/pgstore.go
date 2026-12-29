@@ -9,7 +9,8 @@ import (
 	"fmt"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" database/sql driver
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/TAIPANBOX/wardryx/internal/policy"
 )
@@ -29,23 +30,27 @@ const maxPoolConns = 16
 // database/sql over the pgx stdlib driver, with the schema embedded and
 // applied idempotently on open.
 type Postgres struct {
-	db *sql.DB
+	db     *sql.DB
+	health poolHealth
 }
 
 // OpenPostgres opens dsn, verifies the connection, and applies schema.sql.
 // dsn is a standard Postgres URL or key/value string.
 func OpenPostgres(ctx context.Context, dsn string) (*Postgres, error) {
-	db, err := sql.Open("pgx", dsn)
+	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("store: open postgres: %w", err)
 	}
+	p := &Postgres{}
+	cfg.Tracer = &p.health
+	db := stdlib.OpenDB(*cfg, stdlib.OptionShouldPing(p.health.shouldPing))
+	p.db = db
 	db.SetMaxOpenConns(maxPoolConns)
 	db.SetMaxIdleConns(maxPoolConns)
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("store: ping postgres: %w", err)
 	}
-	p := &Postgres{db: db}
 	if err := p.migrate(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -65,12 +70,13 @@ func (p *Postgres) Close() error { return p.db.Close() }
 
 // Ping is one round trip to the database, on a pooled connection when the
 // pool has one and on a fresh dial when it does not, which is the case that
-// matters: once the database has gone, the pool's dead connections are
-// dropped on their first failure and every later call dials again. The dial,
+// matters: once one connection is found dead, here or by any statement, the
+// others are asked before they are used again (poolHealth). The dial,
 // the wait for a free connection when the pool is at maxPoolConns, and the wait
 // for the server's first bytes all stop at ctx's deadline.
 func (p *Postgres) Ping(ctx context.Context) error {
 	if err := p.db.PingContext(ctx); err != nil {
+		p.health.noteDeath()
 		return fmt.Errorf("store: ping postgres: %w", err)
 	}
 	return nil

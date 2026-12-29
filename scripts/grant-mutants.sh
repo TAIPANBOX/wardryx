@@ -40,6 +40,7 @@ import re
 import subprocess
 import sys
 
+POOL = "internal/store/pool.go"
 API, APPROVAL, STORE = "./internal/api", "./internal/approval", "./internal/store"
 G, KEY, MEM, PG, SRV, CIRC = "internal/api/grants.go", "internal/approval/grant.go", "internal/store/grants_memory.go", "internal/store/grants_postgres.go", "internal/api/api.go", "internal/approval/circumstances.go"
 COVER, ASKED = "TestAGrantCoversTheSameAndTheBetter", "TestThePendingKeySeparatesTheCircumstances"
@@ -149,6 +150,17 @@ POSTGRES = [
     ("P11", "a cancellation reads as a call that was opened", PG, "WHEN r.cancelled_by IS NOT NULL THEN 'cancelled'", "WHEN FALSE THEN 'cancelled'", STORE, "TestPgKeepsAGrant"),
     ("P12", "a grant's row stays for ever", PG, "`DELETE FROM approval_grants WHERE expires_at <=", "`DELETE FROM approval_grants WHERE FALSE AND expires_at <=", STORE, "TestPgKeepsAGrant"),
     ("P13", "the listing returns every grant", PG, "WHERE g.approval_id = ANY($1::text[]) ORDER", "WHERE $1::text[] IS NOT NULL ORDER", STORE, "TestPgKeepsAGrant"),
+    ("P14", "a dead connection casts no doubt on the rest", POOL, "seen != deaths", "seen > deaths", STORE, "TestPgOneDeadConnection"),
+    ("P15", "a connection that died under a statement is not noted", POOL, "if conn.IsClosed() {", "if conn == nil {", STORE, "TestPgOneDeadConnection"),
+    ("P16", "a connection that died under a readiness ping is not noted", "internal/store/pgstore.go", "		p.health.noteDeath()\n", "", STORE, "TestPgOneDeadConnection"),
+    ("P17", "a claim whose outcome is unknown is sent again", "internal/store/pgstore.go", """		key, until)
+	if err != nil {
+		return false, fmt.Errorf("store: record proof""", """		key, until)
+	if err != nil {
+		res, err = p.db.ExecContext(ctx, `INSERT INTO agent_proof_replays (proof_key, expires_at) VALUES ($1, $2) ON CONFLICT (proof_key) DO NOTHING`, key, until)
+	}
+	if err != nil {
+		return false, fmt.Errorf("store: record proof""", STORE, "TestPgAClaimWithALostReply"),
     ("P10", "one principal's questions stop another's", "internal/store/pgstore.go", "ELSE '[]'::jsonb END = ` + chain + `::jsonb`", "ELSE '[]'::jsonb END IS NOT NULL AND ` + chain + `::jsonb IS NOT NULL`", STORE, "TestPgBoundsTheQuestions"),
 ]
 postgres = os.environ["MODE"] == "postgres"
