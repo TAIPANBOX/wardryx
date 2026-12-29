@@ -312,14 +312,14 @@ func TestAKeptTokenThatDoesNotVerifyLeavesTheHold(t *testing.T) {
 // A verdict can be what made a person say yes, and wardryx does not know which of a
 // caller's signals is one: a clean one that is gone, turned round or less sure asks again.
 func TestACleanVerdictThatIsGoneAsksAgain(t *testing.T) {
-	clean := func(p float64) []any { return []any{risk("read_only", p, "typryx", "a")} }
+	clean := func(p float64) []any { return []any{risk("read_only", p, "classifier", "a")} }
 	for name, c := range map[string]struct {
 		signals []any
 		want    string
 	}{
 		"still clean": {clean(0.98), pdp.Allow},
 		"gone":        {[]any{}, pdp.Hold},
-		"turned":      {[]any{risk("destructive", 0.98, "typryx", "b")}, pdp.Hold},
+		"turned":      {[]any{risk("destructive", 0.98, "classifier", "b")}, pdp.Hold},
 		"less sure":   {clean(0.51), pdp.Hold},
 	} {
 		h := newSigHarness(t, true, floorPol())
