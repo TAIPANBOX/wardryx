@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -57,6 +60,8 @@ func worse() map[string]map[string]any {
 		"a signal with another answer":      {"signals": []any{risk("exfiltration", 0.92, "classifier", "ans-2")}},
 		"a rule behind the reported one":    {"signals": []any{risk("destructive", 0.97, "classifier", "ans-2")}},
 		"the reported rule no longer holds": {"est_cost_usd": 1, "signals": []any{risk("destructive", 0.92, "classifier", "ans-1")}},
+		"a signal that is gone":             {"signals": []any{}},
+		"a verdict that is less sure":       {"signals": []any{risk("destructive", 0.3, "classifier", "ans-2")}},
 		"a weaker identity source":          {"identity_source": "none"},
 		"no attestation":                    {"attestation_method": "none"},
 		"another attestation method":        {"attestation_method": "self-signed"},
@@ -83,8 +88,6 @@ func better() map[string]map[string]any {
 	return map[string]map[string]any{
 		"a lower cost":               {"est_cost_usd": 9},
 		"a stronger identity source": {"identity_source": "agent-token"},
-		"a signal that is gone":      {"signals": []any{}},
-		"a lower probability":        {"signals": []any{risk("destructive", 0.3, "classifier", "ans-2")}},
 		"fewer domains":              {"domains": []string{"a.example"}},
 	}
 }
@@ -273,9 +276,10 @@ func (l lacking) GetApproval(ctx context.Context, id string) (store.Approval, er
 	return a, err
 }
 
-func TestTheQuietSignalIsTheOneWardryxReports(t *testing.T) {
-	if approval.QuietSignalName != sloburn.SignalName || approval.QuietSignalValue != sloburn.ValueNone {
-		t.Fatal("a person would be asked again because a burn ended")
+func TestTheBurnSignalIsTheOneWardryxReports(t *testing.T) {
+	alarms := []string{sloburn.ValueExhausted, sloburn.ValueFastBurn, sloburn.ValueUnmeasured}
+	if approval.BurnSignalName != sloburn.SignalName || approval.BurnSignalNone != sloburn.ValueNone || !slices.Equal(approval.BurnSignalAlarms(), alarms) {
+		t.Fatal("the burn a grant reads is not the one wardryx reports")
 	}
 }
 
@@ -302,5 +306,67 @@ func TestAKeptTokenThatDoesNotVerifyLeavesTheHold(t *testing.T) {
 	}
 	if st := h.state(t, id); st != store.GrantWaiting {
 		t.Fatalf("the grant reads %q", st)
+	}
+}
+
+// A verdict can be what made a person say yes, and wardryx does not know which of a
+// caller's signals is one: a clean one that is gone, turned round or less sure asks again.
+func TestACleanVerdictThatIsGoneAsksAgain(t *testing.T) {
+	clean := func(p float64) []any { return []any{risk("read_only", p, "typryx", "a")} }
+	for name, c := range map[string]struct {
+		signals []any
+		want    string
+	}{
+		"still clean": {clean(0.98), pdp.Allow},
+		"gone":        {[]any{}, pdp.Hold},
+		"turned":      {[]any{risk("destructive", 0.98, "typryx", "b")}, pdp.Hold},
+		"less sure":   {clean(0.51), pdp.Hold},
+	} {
+		h := newSigHarness(t, true, floorPol())
+		held := h.wire(t, circumstances(t, map[string]any{"signals": clean(0.99)}))
+		h.grant(t, held["approval_id"].(string))
+		if got := h.wire(t, circumstances(t, map[string]any{"signals": c.signals})); got["decision"] != c.want {
+			t.Errorf("%s: %v, want %s", name, got["decision"], c.want)
+		}
+	}
+}
+
+// A hold written before its rules were listed cannot be compared with its repeat, so
+// nothing is kept for it and every answer says so.
+func TestAHoldThatDoesNotListItsRulesIsAnsweredWithTheToken(t *testing.T) {
+	h := newSigHarness(t, true, floorPol())
+	c := h.srv.holdContext(pdp.DecideRequest{Org: "acme", AgentID: floorAgentID, RunID: "mcp:run", ToolNames: []string{"fetch_url"},
+		ToolCall: &pdp.ToolCall{Name: "fetch_url", Arguments: json.RawMessage(retryArgs), Target: "mcp-upstream"}}, pdp.DecideResponse{PolicyVersion: h.srv.engine.PolicyVersion()})
+	delete(c, approval.ContextKeyHoldRules)
+	old, err := approval.Request(context.Background(), h.srv.store, floorAgentID, "mcp:run", []string{"fetch_url"}, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := doRequest(t, h.srv.Handler(), http.MethodPost, "/v1/approvals/"+old.ApprovalID+"/decide", adminKey, map[string]string{"decision": "grant"})
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"grant":{`) || h.state(t, old.ApprovalID) != "" {
+		t.Fatalf("a grant was kept that no repeat can use: %d %s", rec.Code, rec.Body)
+	}
+	events, err := os.ReadFile(h.events)
+	if err != nil || !strings.Contains(string(events), `"approval_delivery":"token"`) || strings.Contains(string(events), `"approval_delivery":"retry"`) {
+		t.Fatalf("the event does not say token: %s %v", events, err)
+	}
+	if got := h.ask(t, call{}); got.Decision != pdp.Hold {
+		t.Fatalf("the repeat is %s", got.Decision)
+	}
+}
+
+// Rules read from another policy set than the verdict's did not hold this request.
+func TestAHoldListsItsRulesOnlyFromThePolicySetThatHeldIt(t *testing.T) {
+	h := newSigHarness(t, true, floorPol())
+	req := pdp.DecideRequest{AgentID: floorAgentID, RunID: "r", ToolNames: []string{"t"}, ToolCall: &pdp.ToolCall{Name: "t"}}
+	resp := h.srv.engine.Decide(req)
+	if rules, ok := h.srv.holdContext(req, resp)[approval.ContextKeyHoldRules].([]string); !ok || len(rules) != 1 {
+		t.Fatalf("setup: %v", rules)
+	}
+	second := floorPol()
+	second.Name = "second"
+	h.policies(t, floorPol(), second)
+	if rules, ok := h.srv.holdContext(req, resp)[approval.ContextKeyHoldRules]; ok {
+		t.Fatalf("the hold lists %v, read from a set that did not decide it", rules)
 	}
 }

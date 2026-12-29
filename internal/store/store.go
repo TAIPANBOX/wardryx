@@ -127,6 +127,9 @@ const (
 	PendingCallFull
 )
 
+// GrantKeptFor is how long the row of a kept grant outlives its token.
+const GrantKeptFor = 24 * time.Hour
+
 // MaxPendingPerCall is how many approvals of one call (one agent, run, org, principal
 // chain and call digest) may be pending at once. A call held again in other circumstances
 // is a question of its own (approval.PendingKey), and this is what keeps a caller whose
@@ -309,11 +312,13 @@ type Store interface {
 	// GetGrant returns the status of the grant kept for an approval, or ErrNotFound.
 	GetGrant(ctx context.Context, id string) (GrantStatus, error)
 
-	// ListGrants returns the status of every kept grant.
-	ListGrants(ctx context.Context) ([]GrantStatus, error)
+	// ListGrants returns the status of the grants kept for the approvals in ids, by
+	// approval id. An id with none is left out.
+	ListGrants(ctx context.Context, ids []string) ([]GrantStatus, error)
 
 	// PurgeGrants drops the token of every kept grant that expired or was used, and
-	// reports how many. The rows stay: they say what became of an approval.
+	// reports how many. The rows stay for GrantKeptFor after the token's expiry, to say
+	// what became of an approval, and are then deleted.
 	PurgeGrants(ctx context.Context) (int64, error)
 
 	// TryRedeem atomically claims key if (and only if) it has not already
@@ -325,6 +330,11 @@ type Store interface {
 	// under concurrent callers -- exactly one concurrent caller for a given
 	// key may ever observe true.
 	TryRedeem(ctx context.Context, key string) (bool, error)
+
+	// TryRedeemAs is TryRedeem for a cancellation: of the two exactly one ever claims a
+	// key, and a key claimed here says that by cancelled the approval and no call was
+	// opened, so the status of its grant is GrantCancelled from the same write on.
+	TryRedeemAs(ctx context.Context, key, by string) (bool, error)
 
 	// Close releases any resources held by the store (e.g. a Postgres
 	// connection pool). Memory's Close is a no-op.

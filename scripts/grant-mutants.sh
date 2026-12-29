@@ -80,7 +80,7 @@ MEMORY = [
 }
 
 // SettleGrant""", API, "TestAGrantThatFitsIsFound"),
-    ("M19", "a cancellation leaves the token usable", G, "won, err := s.approvals.Redeem(r.Context(), s.store, token)", "won, err := true, error(nil)", API, "TestACancelledGrantOpensNothing"),
+    ("M19", "a cancellation leaves the token usable", G, "won, err := s.approvals.Cancel(r.Context(), s.store, token, approverID(principal))", "won, err := true, error(nil)", API, "TestACancelledGrantOpensNothing"),
     ("M20", "an admin of another org cancels", G, "org != principal.Org && !s.allow.acrossOrgs(principal)", "org != principal.Org && false", API, "TestOnlyAnAdminOfTheOrgCancels"),
     ("M21", "an enforcement point's key cancels", SRV, "cancel-grant\", s.requireAdmin(", "cancel-grant\", s.requireAuth(", API, "TestOnlyAnAdminOfTheOrgCancels"),
     ("M22", "a repeated call held by another rule is a row each time", SRV, """	if req.ToolCall == nil || !readable {
@@ -99,9 +99,17 @@ MEMORY = [
     ("C02", "another rule is the reported reason", CIRC, "now.HoldRules[0] != c.HoldRules[0] || ", "", APPROVAL, COVER),
     ("C03", "one more rule holds the call", CIRC, " || !within(now.HoldRules, c.HoldRules) {", " {", APPROVAL, COVER),
     ("C04", "a preview is now required", CIRC, "if now.RequirePreview && !c.RequirePreview {", "if false {", APPROVAL, COVER),
-    ("C05", "a signal is new", CIRC, "for _, s := range now.Signals {", "for _, s := range now.Signals[:0] {", APPROVAL, COVER),
-    ("C06", "a signal has another answer", CIRC, "was.name == s.name && was.value == s.value", "was.name == s.name", APPROVAL, COVER),
-    ("C07", "a signal is surer", CIRC, " && was.tenths >= s.tenths", "", APPROVAL, COVER),
+    ("C05", "a signal is new, surer or has another answer", CIRC, "for _, s := range now {", "for _, s := range now[:0] {", APPROVAL, COVER),
+    ("C06", "a clean verdict is gone, turned or less sure", CIRC, "for _, s := range was {", "for _, s := range was[:0] {", APPROVAL, COVER),
+    ("C07", "a probability is not looked at", CIRC, "seen[k] = t", "seen[k] = 0 * t", APPROVAL, COVER),
+    ("C33", "the all-clear of the burn signal is lost", CIRC, "(s.name != BurnSignalName || !slices.Contains(BurnSignalAlarms(), s.value))", "s.name != BurnSignalName", APPROVAL, COVER),
+    ("C34", "a burn that ended asks again", CIRC, " && (s.name != BurnSignalName || !slices.Contains(BurnSignalAlarms(), s.value))", "", APPROVAL, COVER),
+    ("C35", "a hold lists the rules of another policy set", SRV, "version == resp.PolicyVersion {", "version != \"\" {", API, "TestAHoldListsItsRulesOnly"),
+    ("C36", "a grant no repeat can be compared with is kept", KEY, "	c, ok := CircumstancesOf(a.Context)\n	if !ok {", "	c, ok := CircumstancesOf(a.Context)\n	if !ok && c.HoldRules != nil {", APPROVAL, "TestOnlyAWholeDigestedCallIsKept"),
+    ("C37", "a cancellation reads as a call that was opened", "internal/store/grants_memory.go", "m.cancelledBy[key] = by", "delete(m.cancelledBy, by)", API, "TestACancellationWhoseRow"),
+    ("C38", "a cancellation is logged only when its row is written", G, "	// The token opens nothing from here on, whatever happens to the row.\n	slog.Info(", "	defer func() {}()\n	slog.Debug(", API, "TestACancellationWhoseRow"),
+    ("C39", "the listing asks for every org's grants", SRV, "s.store.ListGrants(r.Context(), granted)", "s.store.ListGrants(r.Context(), append(granted, \"ap_other\"))", API, "TestTheListingAsksOnly"),
+    ("C40", "a grant's row stays for ever", "internal/store/grants_memory.go", "if !k.ExpiresAt.Add(GrantKeptFor).After(now) {", "if now.IsZero() {", STORE, "TestTheMemoryStoreKeepsAGrant"),
     ("C08", "the tools differ", CIRC, "!slices.Equal(now.Tools, c.Tools) || ", "", APPROVAL, COVER),
     ("C09", "a domain is new", CIRC, "!within(now.Domains, c.Domains) || ", "", APPROVAL, COVER),
     ("C10", "the model differs", CIRC, "now.Model != c.Model || ", "", APPROVAL, COVER),
@@ -138,6 +146,9 @@ POSTGRES = [
     ("P07", "two instances each allow the repeat", G, "won, err := s.approvals.Redeem(ctx, s.store, g.Token)", "won, err := true, error(nil)", STORE, "TestPgAGrantedCallRepeated"),
     ("P08", "a grant is decided although it could not be kept", "internal/store/pgstore.go", "if err := keepGrant(ctx, tx, id, *keep); err != nil {", "if err := tx.Commit(); err != nil {", STORE, "TestPgAGrantThatCannotBeKept|TestPgKeepsAGrant"),
     ("P09", "one call fills the queue", "internal/store/pgstore.go", "chain, MaxPendingPerCall)", "chain, 1000000)", STORE, "TestPgBoundsTheQuestions"),
+    ("P11", "a cancellation reads as a call that was opened", PG, "WHEN r.cancelled_by IS NOT NULL THEN 'cancelled'", "WHEN FALSE THEN 'cancelled'", STORE, "TestPgKeepsAGrant"),
+    ("P12", "a grant's row stays for ever", PG, "`DELETE FROM approval_grants WHERE expires_at <=", "`DELETE FROM approval_grants WHERE FALSE AND expires_at <=", STORE, "TestPgKeepsAGrant"),
+    ("P13", "the listing returns every grant", PG, "WHERE g.approval_id = ANY($1::text[]) ORDER", "WHERE $1::text[] IS NOT NULL ORDER", STORE, "TestPgKeepsAGrant"),
     ("P10", "one principal's questions stop another's", "internal/store/pgstore.go", "ELSE '[]'::jsonb END = ` + chain + `::jsonb`", "ELSE '[]'::jsonb END IS NOT NULL AND ` + chain + `::jsonb IS NOT NULL`", STORE, "TestPgBoundsTheQuestions"),
 ]
 postgres = os.environ["MODE"] == "postgres"

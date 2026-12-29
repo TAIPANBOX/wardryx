@@ -1530,7 +1530,19 @@ func (s *Server) handleListApprovals(w http.ResponseWriter, r *http.Request, pri
 		writeInternalError(w, "listing approvals", err)
 		return
 	}
-	kept, err := s.store.ListGrants(r.Context())
+	across := s.allow.acrossOrgs(principal)
+	shown := all[:0]
+	var granted []string
+	for _, a := range all {
+		if org, _ := a.Context["org"].(string); org != principal.Org && !across {
+			continue
+		}
+		shown = append(shown, a)
+		if a.Decision == "grant" {
+			granted = append(granted, a.ApprovalID)
+		}
+	}
+	kept, err := s.store.ListGrants(r.Context(), granted)
 	if err != nil {
 		writeInternalError(w, "listing the kept grants", err)
 		return
@@ -1539,12 +1551,8 @@ func (s *Server) handleListApprovals(w http.ResponseWriter, r *http.Request, pri
 	for _, g := range kept {
 		grants[g.ApprovalID] = grantToDTO(g)
 	}
-	out := make([]approvalDTO, 0, len(all))
-	across := s.allow.acrossOrgs(principal)
-	for _, a := range all {
-		if org, _ := a.Context["org"].(string); org != principal.Org && !across {
-			continue
-		}
+	out := make([]approvalDTO, 0, len(shown))
+	for _, a := range shown {
 		dto := approvalDTO{
 			ApprovalID:     a.ApprovalID,
 			AgentID:        a.AgentID,

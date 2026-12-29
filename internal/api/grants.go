@@ -229,6 +229,16 @@ func (s *Server) handleCancelGrant(w http.ResponseWriter, r *http.Request, princ
 		writeError(w, http.StatusNotFound, "approval not found")
 		return
 	}
+	g, err := s.store.GetGrant(r.Context(), id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		writeInternalError(w, "reading the kept grant", err)
+		return
+	}
+	if g.State == store.GrantCancelled && g.SettledAt.IsZero() {
+		// The use was claimed by an earlier cancellation whose row could not be written.
+		s.recordCancelled(w, r, id, g.SettledBy)
+		return
+	}
 	token, err := s.waitingToken(r.Context(), existing)
 	if err != nil {
 		writeInternalError(w, "reading the waiting grant", err)
@@ -238,7 +248,7 @@ func (s *Server) handleCancelGrant(w http.ResponseWriter, r *http.Request, princ
 		writeError(w, http.StatusConflict, "this approval has no waiting grant")
 		return
 	}
-	won, err := s.approvals.Redeem(r.Context(), s.store, token)
+	won, err := s.approvals.Cancel(r.Context(), s.store, token, approverID(principal))
 	if err != nil {
 		writeInternalError(w, "cancelling the grant", err)
 		return
@@ -247,11 +257,17 @@ func (s *Server) handleCancelGrant(w http.ResponseWriter, r *http.Request, princ
 		writeError(w, http.StatusConflict, "this approval was already used")
 		return
 	}
-	if err := s.store.SettleGrant(r.Context(), id, store.GrantCancelled, approverID(principal), time.Now().UTC()); err != nil {
+	// The token opens nothing from here on, whatever happens to the row.
+	slog.Info(logGrantCancelled, "approval_id", id, "agent_id", existing.AgentID, "run_id", existing.RunID, "key_fp", principal.KeyFP)
+	s.recordCancelled(w, r, id, approverID(principal))
+}
+
+// recordCancelled writes a cancellation into the grant's row and answers it.
+func (s *Server) recordCancelled(w http.ResponseWriter, r *http.Request, id, by string) {
+	if err := s.store.SettleGrant(r.Context(), id, store.GrantCancelled, by, time.Now().UTC()); err != nil {
 		writeInternalError(w, "recording the cancelled grant", err)
 		return
 	}
-	slog.Info(logGrantCancelled, "approval_id", id, "agent_id", existing.AgentID, "run_id", existing.RunID, "key_fp", principal.KeyFP)
 	writeJSON(w, http.StatusOK, cancelGrantResponseDTO{ApprovalID: id, Grant: s.keptGrantOf(r.Context(), id)})
 }
 

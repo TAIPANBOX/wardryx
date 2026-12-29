@@ -64,6 +64,23 @@ func (k Keys) Redeem(ctx context.Context, st store.Store, token string) (bool, e
 	return true, nil
 }
 
+// Cancel claims the one use of a token as Redeem does, for a cancellation: by names who
+// cancelled, and the claim itself says so, so a use that could not be written anywhere
+// else is still told from a call that was opened.
+func (k Keys) Cancel(ctx context.Context, st store.Store, token, by string) (bool, error) {
+	return k.Redeem(ctx, cancelling{Store: st, by: by}, token)
+}
+
+// cancelling is a store whose claims are a cancellation's.
+type cancelling struct {
+	store.Store
+	by string
+}
+
+func (c cancelling) TryRedeem(ctx context.Context, key string) (bool, error) {
+	return c.TryRedeemAs(ctx, key, c.by)
+}
+
 // otherS returns the second ES256 signature over the same input: r || s with s
 // replaced by n-s. sig must be rawSigLength bytes with s below n, which a
 // verified signature is.

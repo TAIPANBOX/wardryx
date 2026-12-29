@@ -28,15 +28,16 @@ Feature: A granted call goes through when the agent repeats it
 
   Scenario: The same call after things got worse
     Given a granted call is waiting for its repeat
-    When it is repeated under a new or surer signal, held by another rule, for a new domain or model, or by an agent known less well
+    When it is repeated under a signal that is new, gone, turned or in another tenth of probability, held by another rule, for a new domain or model, or by an agent known less well
     Then it is held for a person of its own, and the grant stays for what it was given for
     # -> internal/api:TestAGrantIsNotAppliedWhenTheCircumstancesGotWorse
+    # -> internal/api:TestACleanVerdictThatIsGoneAsksAgain
     # -> internal/api:TestAPolicyEditedAfterTheGrantAsksAgainOnlyWhenItHoldsTheCallDifferently
     # -> internal/approval:TestAGrantCoversTheSameAndTheBetterAndNothingElse
 
   Scenario: The same call after nothing got worse
     Given a granted call is waiting for its repeat
-    When only counters, answer ids or a sliver of probability moved, or things got better
+    When only counters, answer ids or a probability inside its tenth moved, or things got better
     Then the grant is applied
     # -> internal/api:TestAGrantIsAppliedWhenNothingGotWorse
 
@@ -88,6 +89,7 @@ Feature: A granted call goes through when the agent repeats it
     Then the repeat is held and the token opens nothing either
     # -> internal/api:TestACancelledGrantOpensNothingAndItsTokenIsSpent
     # -> internal/api:TestACancelAndARetryAtOnceHaveOneWinner
+    # -> internal/api:TestACancellationWhoseRowCouldNotBeWrittenIsCompletedByTheNextOne
     # -> internal/api:TestOnlyAnAdminOfTheOrgCancelsAGrant
 
   Scenario: The operator keeps the token in hand

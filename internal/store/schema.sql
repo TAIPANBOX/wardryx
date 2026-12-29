@@ -54,6 +54,10 @@ CREATE TABLE IF NOT EXISTS approval_redemptions (
     redemption_key TEXT PRIMARY KEY,
     redeemed_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- Who cancelled, on a slot a cancellation claimed (POST /v1/approvals/{id}/cancel-grant);
+-- NULL on a use. The claim and this are one write, so a cancelled grant never reads as a
+-- call that was opened.
+ALTER TABLE approval_redemptions ADD COLUMN IF NOT EXISTS cancelled_by TEXT;
 
 -- The record of accepted DPoP proofs, one row per proof, shared by every
 -- wardryx on this database (CLAUDE.md invariant 44). proof_key is the digest
@@ -104,7 +108,7 @@ CREATE TABLE IF NOT EXISTS approval_previews (
 -- it is set to NULL when it is used at the retry or cancelled, and by a purge within a
 -- minute of its expiry or of a use by hand. It opens one call, for the agent and run
 -- it names, through an enforcement point key that speaks for that agent. The row
--- itself stays and says what became of the grant.
+-- itself stays a day more and says what became of the grant.
 --
 -- grant_key names the call (approval.GrantKey). redemption_key is the slot of
 -- approval_redemptions a use of this token claims. state is NULL until the grant is

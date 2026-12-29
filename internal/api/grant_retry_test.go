@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -256,7 +257,7 @@ func TestNothingIsKeptWithSingleUseOffOrDeliveryByToken(t *testing.T) {
 			t.Errorf("%s: approval_delivery is %q", name, held.ApprovalDelivery)
 		}
 		tok := h.grant(t, held.ApprovalID)
-		if kept, err := h.srv.store.ListGrants(context.Background()); err != nil || len(kept) != 0 {
+		if kept, err := h.srv.store.ListGrants(context.Background(), []string{held.ApprovalID}); err != nil || len(kept) != 0 {
 			t.Errorf("%s: %d grant(s) kept, %v", name, len(kept), err)
 		}
 		if got := h.ask(t, call{}); got.Decision != pdp.Hold {
@@ -727,6 +728,9 @@ func TestGrantDeliveryIsRetryOrTokenAndNothingElse(t *testing.T) {
 type redeemFails struct{ *store.Memory }
 
 func (redeemFails) TryRedeem(context.Context, string) (bool, error) { return false, errStoreIsDown }
+func (redeemFails) TryRedeemAs(context.Context, string, string) (bool, error) {
+	return false, errStoreIsDown
+}
 
 // A failure on the way never reads as an allow or as a cancellation that happened.
 func TestAStoreThatFailsPartWayNeverAnswersThatItWorked(t *testing.T) {
@@ -748,5 +752,99 @@ func TestAStoreThatFailsPartWayNeverAnswersThatItWorked(t *testing.T) {
 	h.srv.store = redeemFails{h.srv.store.(*store.Memory)}
 	if rec := doRaw(t, h.srv.Handler(), http.MethodPost, "/v1/decide", adminKey, call{}.body(t)); rec.Code != http.StatusInternalServerError {
 		t.Errorf("a repeat whose use could not be claimed answered %d %s", rec.Code, rec.Body)
+	}
+}
+
+// The use of a cancelled grant is claimed before its row is written. When the row then
+// cannot be, the cancellation has still happened: it reads as one and never as a call
+// that was opened, it is in the log, and asking again completes the row.
+func TestACancellationWhoseRowCouldNotBeWrittenIsCompletedByTheNextOne(t *testing.T) {
+	for _, purged := range []bool{false, true} {
+		logged := captureLog(t)
+		h := newSigHarness(t, true, floorPol())
+		id, tok := h.granted(t, call{})
+		mem := h.srv.store.(*store.Memory)
+		h.srv.store = settleFails{mem}
+		if rec := h.cancel(t, id); rec.Code != http.StatusInternalServerError {
+			t.Fatalf("setup: %d", rec.Code)
+		}
+		if line := lineWith(logged.String(), logGrantCancelled); !strings.Contains(line, "approval_id="+id) {
+			t.Errorf("the token is spent and the log does not say by whom: %q", line)
+		}
+		if st := h.state(t, id); st != store.GrantCancelled {
+			t.Errorf("the grant reads %q, want cancelled: no call was opened", st)
+		}
+		if got := h.ask(t, call{token: tok}); got.Decision != pdp.Hold {
+			t.Errorf("the token by hand is %s", got.Decision)
+		}
+		h.srv.store = mem
+		if purged {
+			if _, err := mem.PurgeGrants(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rec := h.cancel(t, id)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("the second cancel answered %d %s", rec.Code, rec.Body)
+		}
+		if g := decodeBody[cancelGrantResponseDTO](t, rec).Grant; g == nil || g.State != store.GrantCancelled || g.SettledAt == "" || g.SettledBy != "key:"+fp(adminKey) {
+			t.Errorf("the record is still not complete: %+v", g)
+		}
+		if rec := h.cancel(t, id); rec.Code != http.StatusConflict {
+			t.Errorf("a cancel of a cancelled grant answered %d", rec.Code)
+		}
+	}
+	h := newSigHarness(t, true, floorPol())
+	id, tok := h.granted(t, call{})
+	h.ask(t, call{token: tok})
+	if rec := h.cancel(t, id); rec.Code != http.StatusConflict || h.state(t, id) != store.GrantRedeemed {
+		t.Errorf("a use by hand was cancelled: %d, %s", rec.Code, h.state(t, id))
+	}
+}
+
+// An allow whose record cannot be written is refused (invariant 40). The approval's use
+// was claimed by then, so it is spent: the closed side, and the next repeat asks again.
+func TestAGrantSpentOnAnAllowThatCouldNotBeRecordedIsSpent(t *testing.T) {
+	h := newSigHarness(t, true, floorPol())
+	id, _ := h.granted(t, call{})
+	records := h.srv.records
+	h.srv.records = &refusingSink{}
+	assertRecordRefused(t, doRaw(t, h.srv.Handler(), http.MethodPost, "/v1/decide", adminKey, call{}.body(t)), "a kept grant's allow")
+	h.srv.records = records
+	if st := h.state(t, id); st != store.GrantRedeemed {
+		t.Errorf("the grant reads %q", st)
+	}
+	if got := h.ask(t, call{}); got.Decision != pdp.Hold || got.ApprovalID == id {
+		t.Errorf("the next repeat is %s by %q, want a new question", got.Decision, got.ApprovalID)
+	}
+}
+
+// listsGrants records which grants the listing asked for.
+type listsGrants struct {
+	*store.Memory
+	asked *[]string
+}
+
+func (l listsGrants) ListGrants(ctx context.Context, ids []string) ([]store.GrantStatus, error) {
+	*l.asked = append(*l.asked, ids...)
+	return l.Memory.ListGrants(ctx, ids)
+}
+
+func TestTheListingAsksOnlyForTheGrantsItShows(t *testing.T) {
+	h := newSigHarness(t, true, floorPol())
+	id, _ := h.granted(t, call{})
+	h.ask(t, call{run: "pending"})
+	other, err := approval.Request(context.Background(), h.srv.store, floorAgentID, "r", nil, map[string]any{"org": "elsewhere"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.srv.store.DecideApproval(context.Background(), other.ApprovalID, "grant", "key:x", "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	h.srv.allow.singleOrg = false
+	var asked []string
+	h.srv.store = listsGrants{h.srv.store.(*store.Memory), &asked}
+	if st := h.state(t, id); st != store.GrantWaiting || !slices.Equal(asked, []string{id}) {
+		t.Fatalf("state %q; asked for %v, want %s alone", st, asked, id)
 	}
 }

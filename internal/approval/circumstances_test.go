@@ -60,13 +60,14 @@ func TestAGrantCoversTheSameAndTheBetterAndNothingElse(t *testing.T) {
 		"a preview now required":     {map[string]any{ContextKeyRequirePreview: true}, false},
 		"the same tenth":             {map[string]any{"signals": []any{sig("risk", "high", 0.59)}}, true},
 		"a surer signal":             {map[string]any{"signals": []any{sig("risk", "high", 0.61)}}, false},
-		"a less sure one":            {map[string]any{"signals": []any{sig("RISK ", "high", 0.1)}}, true},
+		"respelled":                  {map[string]any{"signals": []any{sig("RISK ", "high", 0.55)}}, true},
+		"a less sure one":            {map[string]any{"signals": []any{sig("risk", "high", 0.1)}}, false},
 		"sure and less sure at once": {map[string]any{"signals": []any{sig("risk", "high", 0.9), sig("risk", "high", 0.1)}}, false},
 		"another answer":             {map[string]any{"signals": []any{sig("risk", "low", 0.55)}}, false},
 		"another question":           {map[string]any{"signals": []any{sig("risk", "high", 0.55), sig("taint", "high", 0.1)}}, false},
-		"no signal":                  {map[string]any{"signals": nil}, true},
-		"a burn that ended":          {map[string]any{"signals": []any{sig("slo_burn", "none", 1.0)}}, true},
-		"a burn that began":          {map[string]any{"signals": []any{sig("slo_burn", "exhausted", 1.0)}}, false},
+		"no signal":                  {map[string]any{"signals": nil}, false},
+		"a burn that ended":          {map[string]any{"signals": []any{sig("risk", "high", 0.55), sig("slo_burn", "none", 1.0)}}, true},
+		"a burn that began":          {map[string]any{"signals": []any{sig("risk", "high", 0.55), sig("slo_burn", "exhausted", 1.0)}}, false},
 		"another tool":               {map[string]any{"tool_names": []any{"a", "b", "c"}}, false},
 		"the tools reordered":        {map[string]any{"tool_names": []any{"a", "b", "a"}}, true},
 		"a new domain":               {map[string]any{"domains": []any{"d1", "d3"}}, false},
@@ -84,6 +85,21 @@ func TestAGrantCoversTheSameAndTheBetterAndNothingElse(t *testing.T) {
 	} {
 		if got := was.Cover(under(t, c.change)); got != c.want {
 			t.Errorf("%s: covered %v, want %v", name, got, c.want)
+		}
+	}
+	burning := func(v string) map[string]any { return map[string]any{"signals": []any{sig("slo_burn", v, 1.0)}} }
+	quiet := map[string]any{"signals": nil}
+	for _, c := range []struct {
+		was, now map[string]any
+		want     bool
+	}{
+		{burning("exhausted"), burning("none"), true}, {burning("exhausted"), quiet, true}, {burning("unmeasured"), quiet, true},
+		{quiet, burning("none"), true}, {burning("none"), burning("none"), true},
+		{burning("none"), quiet, false}, {burning("none"), burning("fast_burn"), false}, {burning("fast_burn"), burning("exhausted"), false},
+		{burning("a word nobody knows"), quiet, false},
+	} {
+		if got := under(t, c.was).Cover(under(t, c.now)); got != c.want {
+			t.Errorf("approved under %v, held under %v: covered %v, want %v", c.was["signals"], c.now["signals"], got, c.want)
 		}
 	}
 	weak := map[string]any{"attestation_method": "", "chain_proven": false, ContextKeyRequirePreview: true}
@@ -104,6 +120,7 @@ func TestThePendingKeySeparatesTheCircumstances(t *testing.T) {
 		"signal name":    {"signals": []any{sig("risk2", "high", 0.55)}},
 		"surer":          {"signals": []any{sig("risk", "high", 0.95)}},
 		"no signals":     {"signals": nil},
+		"no burn":        {"signals": []any{sig("risk", "high", 0.55), sig("slo_burn", "none", 1.0)}},
 		"tools":          {"tool_names": []any{"a"}},
 		"domains":        {"domains": []any{"d1"}},
 		"model":          {"model": "m2"},
@@ -120,10 +137,9 @@ func TestThePendingKeySeparatesTheCircumstances(t *testing.T) {
 		seen[k] = name
 	}
 	for name, change := range map[string]map[string]any{
-		"cost":             {"est_cost_usd": 6.0},
-		"the same tenth":   {"signals": []any{sig("risk", "high", 0.51)}},
-		"order of tools":   {"tool_names": []any{"a", "b"}},
-		"spelling of none": {"signals": []any{sig("risk", "high", 0.55), sig("slo_burn", "none", 1.0)}},
+		"cost":           {"est_cost_usd": 6.0},
+		"the same tenth": {"signals": []any{sig("risk", "high", 0.51)}},
+		"order of tools": {"tool_names": []any{"a", "b"}},
 	} {
 		if key(change) != key(nil) {
 			t.Errorf("%s made another question", name)

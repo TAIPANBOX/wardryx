@@ -15,7 +15,7 @@
 #      in what a query returns, and it has no LIMIT; GrantStatus has no token.
 #   2. Outside the store: WaitingGrants is called only in applyWaitingGrant and
 #      waitingToken of internal/api/grants.go, waitingToken only in handleCancelGrant,
-#      and the token is only presented to Decide, claimed with Redeem, or returned to
+#      and the token is only presented to Decide, claimed with Redeem or Cancel, or returned to
 #      handleCancelGrant.
 #   3. grantDTO, cancelGrantResponseDTO, decideResponseDTO and approvalDTO have no field
 #      for a token.
@@ -112,8 +112,8 @@ for p, text in files.items():
                     "withToken := req", "withToken.ApprovalToken = g.Token", "resp := s.engine.Decide(withToken)"):
                     faults.append(f"{p}: applyWaitingGrant uses the request that holds the token beyond Decide: {line}")
                 if fn == "handleCancelGrant" and re.search(r"\btoken\b", re.sub(r'"[^"]*"', "", line)) and line not in (
-                    "token, err := s.waitingToken(r.Context(), existing)", 'if token == "" {', "won, err := s.approvals.Redeem(r.Context(), s.store, token)"):
-                    faults.append(f"{p}: handleCancelGrant uses the kept token beyond Redeem: {line}")
+                    "token, err := s.waitingToken(r.Context(), existing)", 'if token == "" {', "won, err := s.approvals.Cancel(r.Context(), s.store, token, approverID(principal))"):
+                    faults.append(f"{p}: handleCancelGrant uses the kept token beyond Cancel: {line}")
         if re.search(r"\.GrantApproval\(", body):
             if fn != "DecideWith" or "if key, ok := GrantKeyOf(pre); ok && keys.KeepGrants {" not in body:
                 faults.append(f"{p}: {fn} keeps a grant without asking GrantKeyOf and KeepGrants")

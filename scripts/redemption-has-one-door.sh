@@ -6,6 +6,7 @@
 # Store.TryRedeem takes any string. A handler that called it with a key of its
 # own, a hash of the token string for instance, would compile, allow once for
 # that string, and pass every test that shows the token the way it was issued.
+# TryRedeemAs, which claims for a cancellation, is the same door.
 # So outside internal/store, which implements it, only
 # internal/approval/redeem.go may call it, and internal/api must go through
 # Redeem.
@@ -32,7 +33,7 @@ status=0
 # 1. No other non-test caller outside the store package. A comment is not a call.
 while IFS= read -r f; do
 	case "$f" in "$door" | "$root"/internal/store/* | *_test.go) continue ;; esac
-	if grep -qE '\.TryRedeem([^A-Za-z0-9_]|$)' <(code "$f"); then
+	if grep -qE '\.TryRedeem(As)?([^A-Za-z0-9_]|$)' <(code "$f"); then
 		echo "FAIL: ${f#"$root"/} calls TryRedeem; a redemption goes through approval.Keys.Redeem"
 		status=1
 	fi

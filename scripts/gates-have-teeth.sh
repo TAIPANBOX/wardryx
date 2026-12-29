@@ -1088,6 +1088,11 @@ run_case "grant-token: the API file is gone" fail \
 	"$(py 'import os; os.remove("internal/api/grants.go")')" \
 	"measured nothing"
 
+run_case "redemption: a handler claims for a cancellation by itself" fail \
+	'./scripts/redemption-has-one-door.sh' \
+	"$(py 'edit("internal/api/grants.go", "s.approvals.Cancel(r.Context(), s.store, token, approverID(principal))", "s.store.TryRedeemAs(r.Context(), approval.RedemptionKey(token), approverID(principal))")')" \
+	"calls TryRedeem"
+
 run_case "hold-closes: a second place grants and keeps" fail \
 	'./scripts/hold-closes-three-ways.sh' \
 	"$(py 'edit("internal/api/api.go", "func valueOf(p *string) string {", "func (s *Server) grantQuietly(id string) { _, _ = s.store.GrantApproval(context.Background(), id, \"x\", \"\", time.Now(), store.Grant{}) }\n\nfunc valueOf(p *string) string {")')" \

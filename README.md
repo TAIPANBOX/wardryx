@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/wardryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/wardryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-1046-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-1052-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/status-deterministic%20PDP-2dd4bf.svg)
 
@@ -243,7 +243,7 @@ A person grants a held call, and the agent only has to repeat it. wardryx keeps 
 
 **Only the same call, for the same agent.** The grant is found by the org, the agent, the run, the call's digest and the `on_behalf_of` chain. Another argument, agent, run or principal is held and learns nothing of it.
 
-**Only while nothing got worse.** A person approved the call under what the hold said, and nobody presents a kept grant by choice, so wardryx applies it only if the repeat is held for the same reason, by no further rule, with no new or surer signal, no new domain, the same model and tools, a cost no higher, and an agent known no less well (attestation, identity source, a proven chain). Otherwise the repeat is a hold of its own that shows the present circumstances. Step counts, answer ids and a probability that moves within a tenth do not count, and better circumstances are covered. Invariant 59 lists every field and why.
+**Only while nothing got worse.** A person approved the call under what the hold said, and nobody presents a kept grant by choice, so wardryx applies it only if the repeat is held for the same reason, by no further rule, with the same signals, no new domain, the same model and tools, a cost no higher, and an agent known no less well (attestation, identity source, a proven chain). Otherwise the repeat is a hold of its own that shows the present circumstances. A signal that is gone or less sure asks again too, since it may have been the assurance; only wardryx's own `slo_burn` alarm may end. Step counts, answer ids and a probability that stays in the same tenth do not count (0.89 and 0.91 are two tenths), and a lower cost or a stronger identity is covered. Invariant 59 lists every field and why.
 
 **Only a call a person could open in full.** A hold with no `tool_call` (a model call, an egress question), and a call whose arguments were too large to send (`arguments_truncated`), keep nothing: their approval is delivered by the token, as before. The same goes for `WARDRYX_APPROVAL_SINGLE_USE=false` and for `WARDRYX_GRANT_DELIVERY=token`.
 

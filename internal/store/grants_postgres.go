@@ -69,11 +69,12 @@ func (p *Postgres) SettleGrant(ctx context.Context, id, state, by string, at tim
 const grantStatusSQL = `
 SELECT g.approval_id,
        COALESCE(g.state, CASE
-           WHEN EXISTS (SELECT 1 FROM approval_redemptions r WHERE r.redemption_key = g.redemption_key) THEN 'redeemed'
+           WHEN r.cancelled_by IS NOT NULL THEN 'cancelled'
+           WHEN r.redemption_key IS NOT NULL THEN 'redeemed'
            WHEN g.expires_at <= now() THEN 'expired'
            ELSE 'waiting' END),
-       g.expires_at, g.settled_at, COALESCE(g.settled_by, '')
-FROM approval_grants g`
+       g.expires_at, g.settled_at, COALESCE(g.settled_by, CASE WHEN g.state IS NULL THEN r.cancelled_by END, '')
+FROM approval_grants g LEFT JOIN approval_redemptions r ON r.redemption_key = g.redemption_key`
 
 func scanGrantStatus(row rowScanner) (GrantStatus, error) {
 	var (
@@ -100,8 +101,8 @@ func (p *Postgres) GetGrant(ctx context.Context, id string) (GrantStatus, error)
 	return s, nil
 }
 
-func (p *Postgres) ListGrants(ctx context.Context) ([]GrantStatus, error) {
-	rows, err := p.db.QueryContext(ctx, grantStatusSQL+` ORDER BY g.approval_id`)
+func (p *Postgres) ListGrants(ctx context.Context, ids []string) ([]GrantStatus, error) {
+	rows, err := p.db.QueryContext(ctx, grantStatusSQL+` WHERE g.approval_id = ANY($1::text[]) ORDER BY g.approval_id`, ids)
 	if err != nil {
 		return nil, fmt.Errorf("store: list grants: %w", err)
 	}
@@ -120,7 +121,8 @@ func (p *Postgres) ListGrants(ctx context.Context) ([]GrantStatus, error) {
 	return out, nil
 }
 
-// PurgeGrants drops the tokens nobody can use any more, by the database's clock.
+// PurgeGrants drops the tokens nobody can use any more, and the rows a day past them, by
+// the database's clock.
 func (p *Postgres) PurgeGrants(ctx context.Context) (int64, error) {
 	res, err := p.db.ExecContext(ctx,
 		`UPDATE approval_grants g SET token = NULL
@@ -133,5 +135,25 @@ func (p *Postgres) PurgeGrants(ctx context.Context) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("store: purge grants: %w", err)
 	}
+	if _, err := p.db.ExecContext(ctx,
+		`DELETE FROM approval_grants WHERE expires_at <= now() - make_interval(secs => $1)`, GrantKeptFor.Seconds()); err != nil {
+		return n, fmt.Errorf("store: delete old grants: %w", err)
+	}
 	return n, nil
+}
+
+// TryRedeemAs claims key as TryRedeem does, against the same primary key, and says in the
+// row whose cancellation it was.
+func (p *Postgres) TryRedeemAs(ctx context.Context, key, by string) (bool, error) {
+	res, err := p.db.ExecContext(ctx,
+		`INSERT INTO approval_redemptions (redemption_key, cancelled_by) VALUES ($1, $2)
+		 ON CONFLICT (redemption_key) DO NOTHING`, key, by)
+	if err != nil {
+		return false, fmt.Errorf("store: try redeem %q for a cancellation: %w", key, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("store: try redeem %q for a cancellation: %w", key, err)
+	}
+	return n == 1, nil
 }

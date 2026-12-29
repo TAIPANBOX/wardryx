@@ -671,6 +671,9 @@ func TestPgTryRedeemAndTryRecordProofClaimOnlyWhenTheRowWasInserted(t *testing.T
 		want string
 	}{
 		{"redeem", func(p *Postgres) (bool, error) { return p.TryRedeem(context.Background(), "jti-1") }, `try redeem "jti-1"`},
+		{"cancel", func(p *Postgres) (bool, error) {
+			return p.TryRedeemAs(context.Background(), "jti-1", "key:x")
+		}, `try redeem "jti-1" for a cancellation`},
 		{"proof", func(p *Postgres) (bool, error) {
 			return p.TryRecordProof(context.Background(), "jti-1", t0)
 		}, "record proof"},

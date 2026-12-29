@@ -24,11 +24,13 @@ import (
 // survive a restart, unlike the file-based -policy path -- cmd/wardryx
 // warns about this too (see runServe).
 type Memory struct {
-	mu         sync.Mutex
-	byID       map[string]Approval
-	order      []string             // insertion order, for a deterministic ListApprovals
-	redeemed   map[string]time.Time // TryRedeem's claimed keys (approval.Keys.Redeem: token hashes and v3: slots)
-	policyByID map[string]PolicyRecord
+	mu       sync.Mutex
+	byID     map[string]Approval
+	order    []string             // insertion order, for a deterministic ListApprovals
+	redeemed map[string]time.Time // TryRedeem's claimed keys (approval.Keys.Redeem: token hashes and v3: slots)
+	// cancelledBy says which claimed keys a cancellation claimed, and whose it was.
+	cancelledBy map[string]string
+	policyByID  map[string]PolicyRecord
 	// pendingCall maps a call to the approval id CreateApprovalOnce wrote for it.
 	// An entry whose approval has been decided no longer counts, the way a decided
 	// row leaves the partial index in Postgres, and is overwritten by the next one.
@@ -52,6 +54,7 @@ func NewMemory() *Memory {
 	return &Memory{
 		byID:        make(map[string]Approval),
 		redeemed:    make(map[string]time.Time),
+		cancelledBy: make(map[string]string),
 		policyByID:  make(map[string]PolicyRecord),
 		pendingCall: make(map[pendingCallKey]string),
 		previews:    make(map[string]Preview),
@@ -369,11 +372,16 @@ func copyPreviewOut(pv Preview) Preview {
 func (m *Memory) TryRedeem(_ context.Context, key string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.claim(key), nil
+}
+
+// claim is TryRedeem under the lock its caller holds.
+func (m *Memory) claim(key string) bool {
 	if _, claimed := m.redeemed[key]; claimed {
-		return false, nil
+		return false
 	}
 	m.redeemed[key] = time.Now().UTC()
-	return true, nil
+	return true
 }
 
 func (m *Memory) Close() error { return nil }

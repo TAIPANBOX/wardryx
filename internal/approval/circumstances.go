@@ -24,7 +24,7 @@ const ContextKeyRequirePreview = "require_preview"
 // a question of its own.
 //
 // Left out, because they move at every repeat or say nothing about the danger: the step
-// count, a signal's source and answer id, its probability below a tenth, and the policy
+// count, a signal's source and answer id, its probability inside the same tenth, and the policy
 // version, since what a policy change does to this request is in HoldRules and
 // RequirePreview.
 type Circumstances struct {
@@ -45,19 +45,23 @@ type Circumstances struct {
 
 // signalFact is one signal as a person weighs it: the question, the answer, and how
 // sure the source was in whole tenths, so a classifier asked twice about one call and
-// answering 0.92 and 0.93 has said one thing.
+// answering 0.92 and 0.93 has said one thing. 0.89 and 0.91 are two tenths, and two.
 type signalFact struct {
 	name, value string
 	tenths      int
 }
 
-// QuietSignalName and QuietSignalValue are the one answer that is known to say nothing
-// is wrong: wardryx's own report that no SLO of the agent is burning. A person is not
-// asked again because a burn ended.
+// BurnSignalName is wardryx's own report on the agent's error budget, the one signal
+// whose answers are known here: BurnSignalNone says nothing is burning, and every one of
+// BurnSignalAlarms that something is. Every other signal is a caller's word, and nothing
+// says whether it was a warning or the assurance a person said yes on.
 const (
-	QuietSignalName  = "slo_burn"
-	QuietSignalValue = "none"
+	BurnSignalName = "slo_burn"
+	BurnSignalNone = "none"
 )
+
+// BurnSignalAlarms are the answers of BurnSignalName that say something is wrong.
+func BurnSignalAlarms() []string { return []string{"exhausted", "fast_burn", "unmeasured"} }
 
 // CircumstancesOf reads the context of a hold, fresh or back from the store. It is false
 // when an entry is missing or cannot be read, or no rule is named: circumstances nobody
@@ -104,7 +108,7 @@ func CircumstancesOf(ctx map[string]any) (Circumstances, bool) {
 }
 
 // signalFacts reads the signals of a hold, sorted, with the highest probability kept for
-// one name and value, and the quiet one left out.
+// one name and value.
 func signalFacts(raw any) ([]signalFact, bool) {
 	if raw == nil {
 		return nil, true
@@ -123,9 +127,6 @@ func signalFacts(raw any) ([]signalFact, bool) {
 			return nil, false
 		}
 		k := [2]string{strings.ToLower(strings.TrimSpace(name)), strings.ToLower(strings.TrimSpace(value))}
-		if k == [2]string{QuietSignalName, QuietSignalValue} {
-			continue
-		}
 		tenths, there := seen[k]
 		if t := int(p * 10); !there || t > tenths {
 			seen[k] = t
@@ -143,7 +144,7 @@ func signalFacts(raw any) ([]signalFact, bool) {
 
 // Cover reports whether a grant given under c may be applied to a request held under
 // now: held for the reason a person was shown and by no rule that did not hold it then,
-// with no signal that is new or surer, no destination, principal or model nobody was
+// with the same signals, no destination, principal or model nobody was
 // told of, an identity no weaker, and a cost no higher. Better circumstances are covered.
 func (c Circumstances) Cover(now Circumstances) bool {
 	if now.HoldRules[0] != c.HoldRules[0] || !within(now.HoldRules, c.HoldRules) {
@@ -152,12 +153,8 @@ func (c Circumstances) Cover(now Circumstances) bool {
 	if now.RequirePreview && !c.RequirePreview {
 		return false
 	}
-	for _, s := range now.Signals {
-		if !slices.ContainsFunc(c.Signals, func(was signalFact) bool {
-			return was.name == s.name && was.value == s.value && was.tenths >= s.tenths
-		}) {
-			return false
-		}
+	if !signalsCover(c.Signals, now.Signals) {
+		return false
 	}
 	if !slices.Equal(now.Tools, c.Tools) || !within(now.Domains, c.Domains) || now.Model != c.Model || now.CostUSD > c.CostUSD {
 		return false
@@ -169,6 +166,24 @@ func (c Circumstances) Cover(now Circumstances) bool {
 		return false
 	}
 	return identityRank(now.IdentitySource) >= identityRank(c.IdentitySource)
+}
+
+// signalsCover reports whether the answers given now are the ones a person weighed. Any
+// that is new, gone, turned or given in another tenth asks again: a clean verdict that is
+// missing or less sure is worse, and wardryx cannot tell one from a warning. The one
+// exception is its own burn signal, whose alarm may end and whose all-clear may appear.
+func signalsCover(was, now []signalFact) bool {
+	for _, s := range now {
+		if !slices.Contains(was, s) && (s.name != BurnSignalName || s.value != BurnSignalNone) {
+			return false
+		}
+	}
+	for _, s := range was {
+		if !slices.Contains(now, s) && (s.name != BurnSignalName || !slices.Contains(BurnSignalAlarms(), s.value)) {
+			return false
+		}
+	}
+	return true
 }
 
 // identityRank orders how an agent was known, the weakest first.

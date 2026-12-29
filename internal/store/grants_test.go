@@ -123,9 +123,51 @@ func grantStoreContract(t *testing.T, st Store, setNow func(time.Time), tokenOf 
 	if n, err := st.PurgeGrants(ctx); err != nil || n != 1 || tokenOf("g1") != "" {
 		t.Fatalf("the purge of an expired token dropped %d, %v; it holds %q", n, err, tokenOf("g1"))
 	}
-	all, err := st.ListGrants(ctx)
-	if err != nil || len(all) != 3 || all[0].ApprovalID != "g1" || all[0].State != GrantExpired || all[2].State != GrantRedeemed {
+	all, err := st.ListGrants(ctx, []string{"g3", "g1", "nobody"})
+	if err != nil || len(all) != 2 || all[0].ApprovalID != "g1" || all[0].State != GrantExpired || all[1].State != GrantRedeemed {
 		t.Fatalf("the list is %+v, %v", all, err)
+	}
+	if none, err := st.ListGrants(ctx, nil); err != nil || len(none) != 0 {
+		t.Fatalf("asked for nothing, got %+v, %v", none, err)
+	}
+
+	// A use claimed by a cancellation reads as one, with who did it, before the row says so.
+	hold("g4")
+	if err := keep("g4", "k4", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.TryRedeemAs(ctx, "red-g4", "key:z"); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if ok, err := st.TryRedeem(ctx, "red-g4"); err != nil || ok {
+		t.Fatalf("a cancelled use was claimed again: %v %v", ok, err)
+	}
+	if ok, err := st.TryRedeemAs(ctx, "red-g3", "key:z"); err != nil || ok {
+		t.Fatalf("a use by a call was cancelled: %v %v", ok, err)
+	}
+	state("g3", GrantRedeemed)
+	if g, err := st.GetGrant(ctx, "g4"); err != nil || g.State != GrantCancelled || g.SettledBy != "key:z" || !g.SettledAt.IsZero() {
+		t.Fatalf("an unwritten cancellation reads %+v, %v", g, err)
+	}
+
+	// A day past its token a row is gone; the approval stays.
+	setNow(base.Add(2*time.Minute + GrantKeptFor - time.Second))
+	if _, err := st.PurgeGrants(ctx); err != nil {
+		t.Fatal(err)
+	}
+	state("g1", GrantExpired)
+	setNow(base.Add(2*time.Minute + GrantKeptFor + time.Second))
+	if _, err := st.PurgeGrants(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"g1", "g2", "g3"} {
+		if _, err := st.GetGrant(ctx, id); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("the row of %s is still there: %v", id, err)
+		}
+	}
+	state("g4", GrantCancelled)
+	if _, err := st.GetApproval(ctx, "g1"); err != nil {
+		t.Fatalf("the approval went with its grant: %v", err)
 	}
 	setNow(base)
 }

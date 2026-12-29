@@ -23,7 +23,10 @@ func (m *Memory) status(k keptGrant, now time.Time) GrantStatus {
 		return st
 	}
 	_, used := m.redeemed[k.RedemptionKey]
+	by, cancelled := m.cancelledBy[k.RedemptionKey]
 	switch {
+	case cancelled:
+		st.State, st.SettledBy = GrantCancelled, by
 	case used:
 		st.State = GrantRedeemed
 	case !k.ExpiresAt.After(now):
@@ -77,25 +80,34 @@ func (m *Memory) GetGrant(_ context.Context, id string) (GrantStatus, error) {
 	return m.status(k, m.now()), nil
 }
 
-func (m *Memory) ListGrants(_ context.Context) ([]GrantStatus, error) {
+func (m *Memory) ListGrants(_ context.Context, ids []string) ([]GrantStatus, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
-	out := make([]GrantStatus, 0, len(m.grants))
-	for _, k := range m.grants {
-		out = append(out, m.status(k, now))
+	out := make([]GrantStatus, 0, len(ids))
+	for _, id := range ids {
+		if k, ok := m.grants[id]; ok {
+			out = append(out, m.status(k, now))
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ApprovalID < out[j].ApprovalID })
 	return out, nil
 }
 
-// PurgeGrants drops the tokens nobody can use any more.
+// PurgeGrants drops the tokens nobody can use any more, and the rows a day past them.
 func (m *Memory) PurgeGrants(_ context.Context) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
 	var n int64
 	for id, k := range m.grants {
+		if !k.ExpiresAt.Add(GrantKeptFor).After(now) {
+			if k.Token != "" {
+				n++
+			}
+			delete(m.grants, id)
+			continue
+		}
 		if k.Token != "" && m.status(k, now).State != GrantWaiting {
 			k.Token = ""
 			m.grants[id] = k
@@ -103,4 +115,14 @@ func (m *Memory) PurgeGrants(_ context.Context) (int64, error) {
 		}
 	}
 	return n, nil
+}
+
+func (m *Memory) TryRedeemAs(_ context.Context, key, by string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.claim(key) {
+		return false, nil
+	}
+	m.cancelledBy[key] = by
+	return true, nil
 }
