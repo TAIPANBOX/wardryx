@@ -73,6 +73,24 @@ func (refusingStore) ListPendingApprovals(context.Context) ([]store.Approval, er
 func (refusingStore) DecideApproval(context.Context, string, string, string, string, time.Time) (store.Approval, error) {
 	return store.Approval{}, errRefused("decide approval")
 }
+func (refusingStore) GrantApproval(context.Context, string, string, string, time.Time, store.Grant) (store.Approval, error) {
+	return store.Approval{}, errRefused("grant approval")
+}
+func (refusingStore) WaitingGrants(context.Context, string) ([]store.Grant, error) {
+	return nil, errRefused("read waiting grants")
+}
+func (refusingStore) SettleGrant(context.Context, string, string, string, time.Time) error {
+	return errRefused("settle grant")
+}
+func (refusingStore) GetGrant(context.Context, string) (store.GrantStatus, error) {
+	return store.GrantStatus{}, errRefused("get grant")
+}
+func (refusingStore) ListGrants(context.Context, []string) ([]store.GrantStatus, error) {
+	return nil, errRefused("list grants")
+}
+func (refusingStore) PurgeGrants(context.Context) (int64, error) {
+	return 0, errRefused("purge grants")
+}
 func (refusingStore) TryRedeem(context.Context, string) (bool, error) {
 	return false, errRefused("try redeem")
 }
@@ -116,6 +134,24 @@ func (hangingStore) ListPendingApprovals(ctx context.Context) ([]store.Approval,
 }
 func (hangingStore) DecideApproval(ctx context.Context, _, _, _, _ string, _ time.Time) (store.Approval, error) {
 	return store.Approval{}, hang(ctx, "decide approval")
+}
+func (hangingStore) GrantApproval(ctx context.Context, _, _, _ string, _ time.Time, _ store.Grant) (store.Approval, error) {
+	return store.Approval{}, hang(ctx, "grant approval")
+}
+func (hangingStore) WaitingGrants(ctx context.Context, _ string) ([]store.Grant, error) {
+	return nil, hang(ctx, "read waiting grants")
+}
+func (hangingStore) SettleGrant(ctx context.Context, _, _, _ string, _ time.Time) error {
+	return hang(ctx, "settle grant")
+}
+func (hangingStore) GetGrant(ctx context.Context, _ string) (store.GrantStatus, error) {
+	return store.GrantStatus{}, hang(ctx, "get grant")
+}
+func (hangingStore) ListGrants(ctx context.Context, _ []string) ([]store.GrantStatus, error) {
+	return nil, hang(ctx, "list grants")
+}
+func (hangingStore) PurgeGrants(ctx context.Context) (int64, error) {
+	return 0, hang(ctx, "purge grants")
 }
 func (hangingStore) TryRedeem(ctx context.Context, _ string) (bool, error) {
 	return false, hang(ctx, "try redeem")
@@ -513,3 +549,11 @@ var (
 	_ store.Store = hangingStore{}
 	_ store.Store = brokenStore{}
 )
+
+func (refusingStore) TryRedeemAs(_ context.Context, _, _ string) (bool, error) {
+	return false, errRefused("try redeem")
+}
+
+func (hangingStore) TryRedeemAs(ctx context.Context, _, _ string) (bool, error) {
+	return false, hang(ctx, "try redeem")
+}

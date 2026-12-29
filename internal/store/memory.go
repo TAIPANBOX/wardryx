@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"sort"
 	"sync"
 	"time"
@@ -23,19 +24,23 @@ import (
 // survive a restart, unlike the file-based -policy path -- cmd/wardryx
 // warns about this too (see runServe).
 type Memory struct {
-	mu         sync.Mutex
-	byID       map[string]Approval
-	order      []string             // insertion order, for a deterministic ListApprovals
-	redeemed   map[string]time.Time // TryRedeem's claimed keys (approval.Keys.Redeem: token hashes and v3: slots)
-	policyByID map[string]PolicyRecord
+	mu       sync.Mutex
+	byID     map[string]Approval
+	order    []string             // insertion order, for a deterministic ListApprovals
+	redeemed map[string]time.Time // TryRedeem's claimed keys (approval.Keys.Redeem: token hashes and v3: slots)
+	// cancelledBy says which claimed keys a cancellation claimed, and whose it was.
+	cancelledBy map[string]string
+	policyByID  map[string]PolicyRecord
 	// pendingCall maps a call to the approval id CreateApprovalOnce wrote for it.
 	// An entry whose approval has been decided no longer counts, the way a decided
 	// row leaves the partial index in Postgres, and is overwritten by the next one.
 	pendingCall map[pendingCallKey]string
 	// previews are the sealed previews by approval id (invariant 51).
 	previews map[string]Preview
-	// now is the clock a preview's expiry is read against; time.Now unless a
-	// test sets it.
+	// grants are the kept grants by approval id (invariant 59).
+	grants map[string]keptGrant
+	// now is the clock the expiry of a preview and of a grant is read against;
+	// time.Now unless a test sets it.
 	now func() time.Time
 }
 
@@ -49,9 +54,11 @@ func NewMemory() *Memory {
 	return &Memory{
 		byID:        make(map[string]Approval),
 		redeemed:    make(map[string]time.Time),
+		cancelledBy: make(map[string]string),
 		policyByID:  make(map[string]PolicyRecord),
 		pendingCall: make(map[pendingCallKey]string),
 		previews:    make(map[string]Preview),
+		grants:      make(map[string]keptGrant),
 		now:         time.Now,
 	}
 }
@@ -114,11 +121,18 @@ func (m *Memory) CreateApprovalOnce(_ context.Context, a Approval, key string, l
 		}
 	}
 	org, _ := a.Context["org"].(string)
-	waiting := 0
+	waiting, sameCall := 0, 0
+	digest := callDigest(a)
 	for _, other := range m.byID {
 		if otherOrg, _ := other.Context["org"].(string); other.Pending() && other.AgentID == a.AgentID && otherOrg == org {
 			waiting++
+			if digest != "" && other.RunID == a.RunID && callDigest(other) == digest && reflect.DeepEqual(callChain(other), callChain(a)) {
+				sameCall++
+			}
 		}
+	}
+	if sameCall >= MaxPendingPerCall {
+		return Approval{}, PendingCallFull, nil
 	}
 	if waiting >= limit {
 		return Approval{}, PendingQueueFull, nil
@@ -131,6 +145,22 @@ func (m *Memory) CreateApprovalOnce(_ context.Context, a Approval, key string, l
 	m.pendingCall[call] = a.ApprovalID
 	out, err := copyOut(a)
 	return out, PendingCreated, err
+}
+
+// callDigest is the digest of the tool call a's hold is about, "" for none.
+func callDigest(a Approval) string {
+	call, _ := a.Context["tool_call"].(map[string]any)
+	digest, _ := call["digest"].(string)
+	return digest
+}
+
+// callChain is the principals a's hold was asked for as the store reads them back, the
+// empty list for none.
+func callChain(a Approval) []any {
+	if chain, _ := a.Context["on_behalf_of"].([]any); len(chain) > 0 {
+		return chain
+	}
+	return []any{}
 }
 
 // copyOut is deepCopyContext on the way OUT, and it exists because a struct
@@ -216,6 +246,29 @@ func (m *Memory) ListPendingApprovals(_ context.Context) ([]Approval, error) {
 func (m *Memory) DecideApproval(_ context.Context, id, decision, decidedBy, label string, decidedAt time.Time) (Approval, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	a, err := m.decide(id, decision, decidedBy, label, decidedAt)
+	if err != nil {
+		return Approval{}, err
+	}
+	return copyOut(a)
+}
+
+// GrantApproval decides and keeps the grant under one lock (invariant 59).
+func (m *Memory) GrantApproval(_ context.Context, id, decidedBy, label string, decidedAt time.Time, g Grant) (Approval, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a, err := m.decide(id, "grant", decidedBy, label, decidedAt)
+	if err != nil {
+		return Approval{}, err
+	}
+	g.ApprovalID = id
+	m.grants[id] = keptGrant{Grant: g}
+	return copyOut(a)
+}
+
+// decide writes a decision under the lock its caller holds, and returns the store's
+// own row: the caller copies it.
+func (m *Memory) decide(id, decision, decidedBy, label string, decidedAt time.Time) (Approval, error) {
 	a, ok := m.byID[id]
 	if !ok {
 		return Approval{}, fmt.Errorf("%w: %s", ErrNotFound, id)
@@ -231,7 +284,7 @@ func (m *Memory) DecideApproval(_ context.Context, id, decision, decidedBy, labe
 	// Under the same lock as the decision, as Postgres does it in one
 	// transaction (invariant 51).
 	delete(m.previews, id)
-	return copyOut(a)
+	return a, nil
 }
 
 // ExpireApprovals closes the pending approvals requested at or before
@@ -302,7 +355,8 @@ func (m *Memory) PurgePreviews(_ context.Context) (int64, error) {
 	return n, nil
 }
 
-// SetClock sets the clock a preview's expiry is read against. For tests.
+// SetClock sets the clock the expiry of a preview and of a grant is read against.
+// For tests.
 func (m *Memory) SetClock(now func() time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -318,11 +372,16 @@ func copyPreviewOut(pv Preview) Preview {
 func (m *Memory) TryRedeem(_ context.Context, key string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.claim(key), nil
+}
+
+// claim is TryRedeem under the lock its caller holds.
+func (m *Memory) claim(key string) bool {
 	if _, claimed := m.redeemed[key]; claimed {
-		return false, nil
+		return false
 	}
 	m.redeemed[key] = time.Now().UTC()
-	return true, nil
+	return true
 }
 
 func (m *Memory) Close() error { return nil }

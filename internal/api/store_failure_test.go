@@ -57,6 +57,22 @@ func (brokenStore) ListPendingApprovals(context.Context) ([]store.Approval, erro
 func (brokenStore) DecideApproval(context.Context, string, string, string, string, time.Time) (store.Approval, error) {
 	return store.Approval{}, errStoreIsDown
 }
+func (brokenStore) GrantApproval(context.Context, string, string, string, time.Time, store.Grant) (store.Approval, error) {
+	return store.Approval{}, errStoreIsDown
+}
+func (brokenStore) WaitingGrants(context.Context, string) ([]store.Grant, error) {
+	return nil, errStoreIsDown
+}
+func (brokenStore) SettleGrant(context.Context, string, string, string, time.Time) error {
+	return errStoreIsDown
+}
+func (brokenStore) GetGrant(context.Context, string) (store.GrantStatus, error) {
+	return store.GrantStatus{}, errStoreIsDown
+}
+func (brokenStore) ListGrants(context.Context, []string) ([]store.GrantStatus, error) {
+	return nil, errStoreIsDown
+}
+func (brokenStore) PurgeGrants(context.Context) (int64, error)      { return 0, errStoreIsDown }
 func (brokenStore) TryRedeem(context.Context, string) (bool, error) { return false, errStoreIsDown }
 func (brokenStore) PutPolicy(context.Context, string, policy.Policy, time.Time) error {
 	return errStoreIsDown
@@ -214,4 +230,8 @@ func TestAStoreErrorDuringApprovalTokenRedemptionDoesNotLeakTheDatabasePassword(
 		t.Errorf("body = %q, want it to name the operation wardryx wrote itself "+
 			"(\"recording the approval_token redemption\")", body)
 	}
+}
+
+func (brokenStore) TryRedeemAs(_ context.Context, _, _ string) (bool, error) {
+	return false, errStoreIsDown
 }

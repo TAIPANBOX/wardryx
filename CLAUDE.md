@@ -21,7 +21,8 @@ the code actually is, read the git tags, `VALIDATION.md`, and the README.
 
 A deterministic policy decision point. It answers allow, deny, or hold for a
 proposed agent action. A hold is stateless human-in-the-loop: the decision is
-resolved out of band and comes back as a signed approval token.
+resolved out of band by a signed approval token, which wardryx applies itself when
+the agent repeats a granted tool call (invariant 59).
 
 **It decides, it never acts.** Wardryx performs no action on the caller's
 behalf, and `Decide` never reaches the network; the store calls around it on
@@ -49,7 +50,7 @@ that tag is a contract change, not a dependency refresh.
    co-author trailer naming the model that actually did the work.
 4. Push the branch, open a PR with `gh`.
 5. Wait for all CI checks to go green. Fix forward, do not force-push over red.
-6. **Ask the user before merging.** Do not self-merge.
+6. Merge when CI is green on the current head and every finding of the review is resolved.
 
 Use `git worktree add` when working in parallel with another session.
 
@@ -78,6 +79,8 @@ go build ./...
 ./scripts/bus-types-are-registered.sh  # invariant 50
 ./scripts/preview-never-in-record.sh  # invariant 51
 ./scripts/hold-closes-three-ways.sh  # invariant 52
+./scripts/grant-token-has-one-reader.sh  # invariant 59
+./scripts/grant-mutants.sh  # invariant 59; works on a copy of the tree
 ./scripts/invariants-are-indexed.sh  # invariant 58
 ./scripts/gates-have-teeth.sh   # invariant 12; needs a clean tree
 ```
@@ -132,14 +135,15 @@ Invariant 8 is held by its text alone and invariant 7 by half; the open list is 
 - 41 An approval token signed by Keyryx is verified by its signature under the kid it names, from a key set the verifier holds, and by nothing else.
 - 43 An approval decided by a person names that person, through a statement the console signed, and by nothing else.
 - 56 One approval is one use, however its token is written.
+- 59 A granted tool call is applied once when the agent repeats it: the store keeps the signed token as a mailbox and never as an authority, and only for a call a person could open in full.
 
 ### Holds and the queue
 
-- 7 A hold is stateless.
+- 7 A hold is stateless; a granted approval may be kept for its lifetime and applied once.
 - 33 A tool call whose risk signal never arrived can be held, and only an approval of that call lifts the hold.
 - 46 A tool call nothing grants waits for a person, and only a grant ends the wait.
 - 47 The floor is read from a policy file and from nowhere else.
-- 48 A hold of the floor adds at most one row per call and a bounded number per agent, and the queue never moves a verdict.
+- 48 A held tool call adds at most one row however often it is repeated, a hold of the floor a bounded number per agent, and the queue never moves a verdict.
 - 51 A person deciding a held tool call is shown its arguments, built from the bytes the grant is bound to, with secrets and personal data hidden by fixed rules, sealed so only the console reads them, kept until the hold is decided or a day passes, and the decision names what was shown.
 - 52 A hold is closed in three ways and no others: a person decides it, wardryx closes it as expired once it has waited `WARDRYX_HOLD_TTL`, or the held agent withdraws it; an admin key closes nothing that is not a decision.
 

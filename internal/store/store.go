@@ -122,7 +122,19 @@ const (
 	PendingExisting
 	// PendingQueueFull: the agent is at its limit, and nothing was written.
 	PendingQueueFull
+	// PendingCallFull: the call already waits in MaxPendingPerCall approvals, and
+	// nothing was written.
+	PendingCallFull
 )
+
+// GrantKeptFor is how long the row of a kept grant outlives its token.
+const GrantKeptFor = 24 * time.Hour
+
+// MaxPendingPerCall is how many approvals of one call (one agent, run, org, principal
+// chain and call digest) may be pending at once. A call held again in other circumstances
+// is a question of its own (approval.PendingKey), and this is what keeps a caller whose
+// signals change at every repeat from filling the queue with one call.
+const MaxPendingPerCall = 8
 
 // Preview is what a person deciding a held tool call is shown of its arguments,
 // sealed to the console's preview key (internal/previewseal; CLAUDE.md
@@ -158,6 +170,51 @@ type PreviewStore interface {
 	GetPreview(ctx context.Context, approvalID string) (Preview, error)
 	// PurgePreviews removes the expired rows and reports how many went.
 	PurgePreviews(ctx context.Context) (int64, error)
+}
+
+// Grant is a granted approval kept for delivery at the retry of its call
+// (CLAUDE.md invariant 59): the signed token itself, for as long as it verifies
+// and until it is used. It gives no authority of its own. Whoever reads one
+// presents Token to the decision engine like any other token, and the engine checks
+// the signature, every binding and the expiry; the one use is Keys.Redeem's.
+type Grant struct {
+	// ApprovalID is the approval that was granted.
+	ApprovalID string
+	// Key names the call the grant is for (approval.GrantKey).
+	Key string
+	// Token is the signed approval token. A live credential: it leaves the store
+	// through WaitingGrants only, and never reaches an answer, a log or an event.
+	Token string
+	// RedemptionKey is approval.RedemptionKey(Token), the slot a use of this token
+	// claims in TryRedeem, so the status of a grant can say it was used without
+	// reading the token.
+	RedemptionKey string
+	// ExpiresAt is when the token stops verifying.
+	ExpiresAt time.Time
+}
+
+// The states of a kept grant.
+const (
+	// GrantWaiting: not used, not cancelled, not expired.
+	GrantWaiting = "waiting"
+	// GrantRedeemed: its one use was claimed, at the retry or by its token.
+	GrantRedeemed = "redeemed"
+	// GrantCancelled: an admin cancelled it before it was used.
+	GrantCancelled = "cancelled"
+	// GrantExpired: nobody used it in time.
+	GrantExpired = "expired"
+)
+
+// GrantStatus is what may be told about a kept grant. It has no token on purpose.
+type GrantStatus struct {
+	ApprovalID string
+	// State is one of the Grant* states, read by the store's own clock.
+	State     string
+	ExpiresAt time.Time
+	// SettledAt is when it was redeemed at a retry or cancelled; zero otherwise.
+	SettledAt time.Time
+	// SettledBy is who cancelled it; empty otherwise.
+	SettledBy string
 }
 
 // PolicyRecord is one stored policy-as-code document: an operator-assigned
@@ -202,7 +259,9 @@ type Store interface {
 	// PendingExisting. When the agent already has limit approvals pending in the
 	// org a.Context["org"] names, nothing is written and the zero Approval is
 	// returned, with PendingQueueFull. Otherwise a is written and returned, with
-	// PendingCreated. A repeat of a pending call is told as such even when the
+	// PendingCreated. When a carries a tool call that already waits in
+	// MaxPendingPerCall approvals under other keys, nothing is written either and
+	// the outcome is PendingCallFull. A repeat of a pending call is told as such even when the
 	// agent is at its limit: it adds nothing.
 	//
 	// An approval that has been decided no longer counts, so the same call held
@@ -233,6 +292,35 @@ type Store interface {
 	// (invariant 51).
 	DecideApproval(ctx context.Context, id, decision, decidedBy, label string, decidedAt time.Time) (Approval, error)
 
+	// GrantApproval is DecideApproval with the decision "grant" that also keeps g for
+	// delivery at the retry (invariant 59). Both are written or neither is, so no
+	// grant is kept for an approval that was not granted and no kept grant is
+	// missing after one was. g.ApprovalID is id.
+	GrantApproval(ctx context.Context, id, decidedBy, label string, decidedAt time.Time, g Grant) (Approval, error)
+
+	// WaitingGrants returns every grant kept under key whose token is still held and
+	// has not expired, the earliest to expire first. It is the only method that
+	// returns a token. There is no limit on how many: a caller that tried only the
+	// first few could miss the one that fits.
+	WaitingGrants(ctx context.Context, key string) ([]Grant, error)
+
+	// SettleGrant records what became of a kept grant, GrantRedeemed or
+	// GrantCancelled, and drops its token. Called by whoever claimed the token's one
+	// use, so at most once for an approval; a grant already settled is left as it is.
+	SettleGrant(ctx context.Context, id, state, by string, at time.Time) error
+
+	// GetGrant returns the status of the grant kept for an approval, or ErrNotFound.
+	GetGrant(ctx context.Context, id string) (GrantStatus, error)
+
+	// ListGrants returns the status of the grants kept for the approvals in ids, by
+	// approval id. An id with none is left out.
+	ListGrants(ctx context.Context, ids []string) ([]GrantStatus, error)
+
+	// PurgeGrants drops the token of every kept grant that expired or was used, and
+	// reports how many. The rows stay for GrantKeptFor after the token's expiry, to say
+	// what became of an approval, and are then deleted.
+	PurgeGrants(ctx context.Context) (int64, error)
+
 	// TryRedeem atomically claims key if (and only if) it has not already
 	// been claimed, and reports whether this call was the one that did so:
 	// true the first time a given key is presented, false on every
@@ -242,6 +330,11 @@ type Store interface {
 	// under concurrent callers -- exactly one concurrent caller for a given
 	// key may ever observe true.
 	TryRedeem(ctx context.Context, key string) (bool, error)
+
+	// TryRedeemAs is TryRedeem for a cancellation: of the two exactly one ever claims a
+	// key, and a key claimed here says that by cancelled the approval and no call was
+	// opened, so the status of its grant is GrantCancelled from the same write on.
+	TryRedeemAs(ctx context.Context, key, by string) (bool, error)
 
 	// Close releases any resources held by the store (e.g. a Postgres
 	// connection pool). Memory's Close is a no-op.

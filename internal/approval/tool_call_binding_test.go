@@ -515,15 +515,15 @@ func TestNoProductionCodeOutsideThisPackageUsesTheUnboundEntryPoints(t *testing.
 // The key a pending hold is kept under separates org and call the way the digest
 // separates name and target: by length, so no two pairs share a key.
 func TestThePendingKeySeparatesOrgAndCall(t *testing.T) {
-	a := PendingKey("acme", digestOf(`{"a":1}`))
-	if a != PendingKey("acme", digestOf(`{"a":1}`)) {
+	a := PendingKey("acme", digestOf(`{"a":1}`), Circumstances{})
+	if a != PendingKey("acme", digestOf(`{"a":1}`), Circumstances{}) {
 		t.Fatal("one org and call gave two keys")
 	}
 	for name, other := range map[string]string{
-		"another org":        PendingKey("other", digestOf(`{"a":1}`)),
-		"no org":             PendingKey("", digestOf(`{"a":1}`)),
-		"another call":       PendingKey("acme", digestOf(`{"a":2}`)),
-		"bytes moved across": PendingKey("acme"+digestOf(`{"a":1}`)[:1], digestOf(`{"a":1}`)[1:]),
+		"another org":        PendingKey("other", digestOf(`{"a":1}`), Circumstances{}),
+		"no org":             PendingKey("", digestOf(`{"a":1}`), Circumstances{}),
+		"another call":       PendingKey("acme", digestOf(`{"a":2}`), Circumstances{}),
+		"bytes moved across": PendingKey("acme"+digestOf(`{"a":1}`)[:1], digestOf(`{"a":1}`)[1:], Circumstances{}),
 	} {
 		if other == a {
 			t.Errorf("%s gave the same key", name)

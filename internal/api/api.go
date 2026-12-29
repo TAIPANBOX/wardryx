@@ -51,6 +51,7 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -176,6 +177,9 @@ type Server struct {
 	approvals         approval.Keys
 	approvalTTL       time.Duration
 	approvalSingleUse bool
+	// grantDelivery is WARDRYX_GRANT_DELIVERY: "retry" keeps a grant and applies it
+	// at the retry of its call, "token" keeps none (invariant 59).
+	grantDelivery string
 	// basePolicies is the file-loaded policy set's own rules, fixed at
 	// construction: the permanent floor recomputePolicySet always layers
 	// the store's operator-managed policies on top of. See the package doc
@@ -284,6 +288,7 @@ func New(engine *pdp.Engine, st store.Store, events *event.ChainedWriter, otel *
 		approvals:         approval.Keys{Secret: approvalSecret, V2: approval.V2Rule{Accepted: true}},
 		approvalTTL:       approval.DefaultTTL,
 		approvalSingleUse: approvalSingleUse,
+		grantDelivery:     DefaultGrantDelivery,
 		basePolicies:      basePolicies,
 		unansweredAfter:   DefaultUnansweredAfter,
 		unansweredSeen:    map[string]bool{},
@@ -546,6 +551,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/filter-tools", s.requireAuth(s.handleFilterTools))
 	mux.HandleFunc("POST /v1/approvals/{id}/decide", s.requireAdmin(s.handleApprovalDecide))
 	mux.HandleFunc("POST /v1/approvals/{id}/withdraw", s.requireAuth(s.handleApprovalWithdraw))
+	mux.HandleFunc("POST /v1/approvals/{id}/cancel-grant", s.requireAdmin(s.handleCancelGrant))
 	mux.HandleFunc("GET /v1/approvals", s.requireAuth(s.handleListApprovals))
 	mux.HandleFunc("GET /v1/approvals/{id}/preview", s.requireAdmin(s.handleApprovalPreview))
 	mux.HandleFunc("GET /v1/status", s.requireAuth(s.handleStatus))
@@ -867,6 +873,12 @@ type decideResponseDTO struct {
 	Reason                string `json:"reason"`
 	ApprovalID            string `json:"approval_id,omitempty"`
 	ApprovalTokenRequired bool   `json:"approval_token_required"`
+	// ApprovalDelivery says how the approval of a hold reaches the call: "retry",
+	// repeat the same call with no token and wardryx applies the grant once, or
+	// "token", present the grant's token. On an allow it is set, to "retry", only
+	// when a kept grant opened the call, and ApprovalID then names its approval.
+	// Absent on every other answer (invariant 59).
+	ApprovalDelivery string `json:"approval_delivery,omitempty"`
 	// Cacheable mirrors pdp.DecideResponse.Cacheable onto the wire: whether
 	// an enforcement point's own decision cache may store and later serve
 	// this decision again for the same agent/tool set without calling
@@ -964,13 +976,37 @@ func (s *Server) handleDecide(w http.ResponseWriter, r *http.Request, principal 
 		}
 	}
 
+	// A held call that presented no token may be the repeat of one a person has
+	// already granted: the kept grant is applied here, once (invariant 59). When
+	// nothing fits, resp is the hold it was, reason included, so it replays as one.
+	delivery := ""
+	var holdContext map[string]any
+	if resp.Decision == pdp.Hold {
+		holdContext = s.holdContext(req, resp)
+	}
+	if resp.Decision == pdp.Hold && resp.ApprovalTokenRequired && dto.ApprovalToken == "" {
+		opened, approvalID, ok, gErr := s.applyWaitingGrant(r.Context(), req, resp, holdContext)
+		if gErr != nil {
+			writeInternalError(w, "applying a granted approval", gErr)
+			return
+		}
+		if ok {
+			resp, delivery = opened, deliveryRetry
+			resp.ApprovalID = approvalID
+		}
+	}
+
 	switch resp.Decision {
 	case pdp.Allow:
 		// A refused allow has already redeemed its token above. The token stays
 		// spent and a person grants again: an allow the record does not hold is
 		// not returned (invariant 40).
-		if !s.recordDecision(evPolicyAllow, event.SeverityInfo, req.AgentID, req.RunID, req.OnBehalfOf,
-			decisionInput(req, resp)) {
+		allowed := decisionInput(req, resp)
+		if delivery != "" {
+			allowed["approval_id"] = resp.ApprovalID
+			allowed["approval_delivery"] = delivery
+		}
+		if !s.recordDecision(evPolicyAllow, event.SeverityInfo, req.AgentID, req.RunID, req.OnBehalfOf, allowed) {
 			writeRecordUnavailable(w)
 			return
 		}
@@ -994,49 +1030,15 @@ func (s *Server) handleDecide(w http.ResponseWriter, r *http.Request, principal 
 		}
 
 	case pdp.Hold:
-		holdContext := map[string]any{
-			"org":                principal.Org,
-			"model":              req.Model,
-			"est_cost_usd":       req.EstCostUSD,
-			"attestation_method": req.AttestationMethod,
-			"identity_source":    policy.IdentitySourceOf(req.IdentitySource),
-			"on_behalf_of":       req.OnBehalfOf,
-			"chain_proven":       req.ChainProven,
-			"reason":             resp.Reason,
-			"policy_version":     resp.PolicyVersion,
-		}
-		// What a console needs to say what ends this hold for good: a grant,
-		// where any other hold ends with the one answer.
-		if resp.HoldKind != "" {
-			holdContext["hold_kind"] = resp.HoldKind
-		}
-		// A person deciding this hold sees every signal that was used, with
-		// who said it and the answer id that finds the classifier's record.
-		if len(req.Signals) > 0 {
-			holdContext["signals"] = signalsRecord(req.Signals)
-		}
-		// The call a person is asked to approve, by name and target and the
-		// digest the grant will bind the token to; never the arguments, which
-		// can carry customer data. Absent when the request carried no call, in
-		// which case the grant binds none, as it always did. What a person is
-		// shown of the arguments is a preview built from the same bytes, sealed
-		// to the console's key and kept apart; the hold records its state and
-		// digest only (invariant 51).
+		// What a person is shown of the call's arguments is a preview built from the
+		// same bytes, sealed to the console's key and kept apart; the hold records its
+		// state and digest only (invariant 51).
 		var plan previewPlan
 		if tc := req.ToolCall; tc != nil {
-			holdContext[approval.ContextKeyToolCall] = map[string]any{
-				"name":                    tc.Name,
-				"target":                  tc.Target,
-				"arguments_truncated":     tc.ArgumentsTruncated,
-				approval.ContextKeyDigest: tc.Digest(),
-			}
 			plan = s.planPreview(tc, principal.Org)
 			holdContext[ContextKeyPreview] = plan.contextValue()
-			if resp.RequirePreview {
-				holdContext[ContextKeyRequirePreview] = true
-			}
 		}
-		held, queueFull, err := s.requestApproval(r.Context(), req, resp, principal, holdContext)
+		held, queueFull, err := s.requestApproval(r.Context(), req, resp, holdContext)
 		if err != nil {
 			writeInternalError(w, "recording the approval hold", err)
 			return
@@ -1045,6 +1047,7 @@ func (s *Server) handleDecide(w http.ResponseWriter, r *http.Request, principal 
 			s.keepPreview(r.Context(), held, principal.Org, plan)
 		}
 		resp.ApprovalID = held.ApprovalID
+		delivery = s.deliveryOf(held, holdContext)
 		// A hold is a verdict like the other two, so it records the same
 		// question: an operator tuning the approvable band needs to replay
 		// holds, not only denials. The verdict and the reason are Decide's, so a
@@ -1055,6 +1058,7 @@ func (s *Server) handleDecide(w http.ResponseWriter, r *http.Request, principal 
 		} else {
 			heldInput["approval_id"] = held.ApprovalID
 		}
+		heldInput["approval_delivery"] = delivery
 		// The preview's state and digest, never the preview.
 		if plan.state != "" {
 			heldInput[ContextKeyPreview] = plan.contextValue()
@@ -1075,28 +1079,99 @@ func (s *Server) handleDecide(w http.ResponseWriter, r *http.Request, principal 
 		Reason:                resp.Reason,
 		ApprovalID:            resp.ApprovalID,
 		ApprovalTokenRequired: resp.ApprovalTokenRequired,
+		ApprovalDelivery:      delivery,
 		Cacheable:             resp.Cacheable,
 	})
 }
 
-// requestApproval writes the row a hold is answered through. A hold of the floor
-// goes through approval.RequestOnce: an agent that repeats a call gets the row it
-// already has, and past the pending cap gets none, with queueFull true. Every other
-// hold is written as it always was, so a deployment with no floor sees no change.
-func (s *Server) requestApproval(ctx context.Context, req pdp.DecideRequest, resp pdp.DecideResponse, principal Principal, holdContext map[string]any) (store.Approval, bool, error) {
-	if resp.HoldKind != pdp.HoldKindNoGrant {
+// holdContext is what the row of a hold says: what a person deciding it is shown, and the
+// circumstances a grant of it is good for (approval.CircumstancesOf, invariant 59).
+func (s *Server) holdContext(req pdp.DecideRequest, resp pdp.DecideResponse) map[string]any {
+	c := map[string]any{
+		"org":                req.Org,
+		"model":              req.Model,
+		"tool_names":         req.ToolNames,
+		"domains":            req.Domains,
+		"est_cost_usd":       req.EstCostUSD,
+		"attestation_method": req.AttestationMethod,
+		"identity_source":    policy.IdentitySourceOf(req.IdentitySource),
+		"on_behalf_of":       req.OnBehalfOf,
+		"chain_proven":       req.ChainProven,
+		"reason":             resp.Reason,
+		"policy_version":     resp.PolicyVersion,
+	}
+	// What a console needs to say what ends this hold for good: a grant,
+	// where any other hold ends with the one answer.
+	if resp.HoldKind != "" {
+		c["hold_kind"] = resp.HoldKind
+	}
+	// Read from the policy set the verdict came from, or not written: a set swapped in
+	// between would list rules that did not hold this request.
+	if rules, version := s.engine.HoldRules(req); version == resp.PolicyVersion {
+		c[approval.ContextKeyHoldRules] = rules
+	}
+	// A person deciding this hold sees every signal that was used, with
+	// who said it and the answer id that finds the classifier's record.
+	if len(req.Signals) > 0 {
+		c["signals"] = signalsRecord(req.Signals)
+	}
+	// The call a person is asked to approve, by name and target and the
+	// digest the grant will bind the token to; never the arguments, which
+	// can carry customer data. Absent when the request carried no call, in
+	// which case the grant binds none, as it always did.
+	if tc := req.ToolCall; tc != nil {
+		c[approval.ContextKeyToolCall] = map[string]any{
+			"name":                       tc.Name,
+			"target":                     tc.Target,
+			approval.ContextKeyTruncated: tc.ArgumentsTruncated,
+			approval.ContextKeyDigest:    tc.Digest(),
+		}
+		if resp.RequirePreview {
+			c[ContextKeyRequirePreview] = true
+		}
+	}
+	return c
+}
+
+// requestApproval writes the row a hold is answered through. A hold of a tool call
+// goes through approval.RequestOnce: an agent that repeats a call in the same
+// circumstances gets the row it already has, so a person sees one question and one grant
+// answers it, and in other circumstances a row that says them. One call waits in at most
+// store.MaxPendingPerCall rows, whatever changes about it. The pending cap is the floor's
+// alone: past it a hold of the floor gets no row, with queueFull true, and the first
+// questions about a call any other rule holds are always asked. A hold with no call, or
+// one whose rules could not be read, has nothing to tell a repeat by and is a row each
+// time.
+func (s *Server) requestApproval(ctx context.Context, req pdp.DecideRequest, resp pdp.DecideResponse, holdContext map[string]any) (store.Approval, bool, error) {
+	circumstances, readable := approval.CircumstancesOf(holdContext)
+	written := func() (store.Approval, bool, error) {
 		held, err := approval.Request(ctx, s.store, req.AgentID, req.RunID, req.ToolNames, holdContext)
 		return held, false, err
 	}
-	key := approval.PendingKey(principal.Org, req.ToolCall.Digest())
-	held, outcome, err := approval.RequestOnce(ctx, s.store, req.AgentID, req.RunID, req.ToolNames, holdContext, key, s.pendingPerAgent)
+	if req.ToolCall == nil || !readable {
+		return written()
+	}
+	limit := s.pendingPerAgent
+	if resp.HoldKind != pdp.HoldKindNoGrant {
+		limit = math.MaxInt32
+	}
+	key := approval.PendingKey(req.Org, req.ToolCall.Digest(), circumstances)
+	held, outcome, err := approval.RequestOnce(ctx, s.store, req.AgentID, req.RunID, req.ToolNames, holdContext, key, limit)
 	if err != nil {
 		return store.Approval{}, false, err
+	}
+	if outcome == store.PendingCallFull {
+		s.reportQueueFull(req.AgentID, req.RunID, store.MaxPendingPerCall)
+		return store.Approval{}, true, nil
 	}
 	if outcome != store.PendingQueueFull {
 		return held, false, nil
 	}
-	s.reportQueueFull(req.AgentID, req.RunID)
+	if resp.HoldKind != pdp.HoldKindNoGrant {
+		// No cap was in force: the row was decided under the write, twice over.
+		return written()
+	}
+	s.reportQueueFull(req.AgentID, req.RunID, s.pendingPerAgent)
 	return store.Approval{}, true, nil
 }
 
@@ -1107,7 +1182,7 @@ func (s *Server) requestApproval(ctx context.Context, req pdp.DecideRequest, res
 // lists. A warning, because those holds are ones nobody is asked about. The agent id
 // is the caller's word and slog quotes it, so a line break in it stays inside the
 // line.
-func (s *Server) reportQueueFull(agentID, runID string) {
+func (s *Server) reportQueueFull(agentID, runID string, limit int) {
 	s.queueFullMu.Lock()
 	seen := s.queueFullSeen[agentID]
 	s.queueFullSeen[agentID] = true
@@ -1118,7 +1193,7 @@ func (s *Server) reportQueueFull(agentID, runID string) {
 	slog.Warn(logPendingCapReached,
 		"agent_id", agentID,
 		"run_id", runID,
-		"pending_limit", s.pendingPerAgent,
+		"pending_limit", limit,
 	)
 }
 
@@ -1274,6 +1349,8 @@ type approvalDecideResponseDTO struct {
 	ApprovalID    string `json:"approval_id"`
 	Decision      string `json:"decision"`
 	ApprovalToken string `json:"approval_token,omitempty"`
+	// Grant is set on a grant wardryx kept for the retry of its call (invariant 59).
+	Grant *grantDTO `json:"grant,omitempty"`
 }
 
 func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request, principal Principal) {
@@ -1349,7 +1426,9 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request, pr
 		return
 	}
 
-	decided, token, err := approval.DecideWith(r.Context(), s.store, s.approvals, id, dto.Decision, approver, dto.DecidedBy, s.approvalTTL)
+	keys := s.approvals
+	keys.KeepGrants = s.keepsGrants()
+	decided, token, err := approval.DecideWith(r.Context(), s.store, keys, id, dto.Decision, approver, dto.DecidedBy, s.approvalTTL)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, "approval not found")
@@ -1396,7 +1475,13 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request, pr
 	if st := previewOf(existing.Context).state; st != "" {
 		data["preview_state"] = st
 	}
+	var kept *grantDTO
 	if dto.Decision == "grant" {
+		kept = s.keptGrantOf(r.Context(), decided.ApprovalID)
+		data["approval_delivery"] = deliveryToken
+		if kept != nil {
+			data["approval_delivery"] = deliveryRetry
+		}
 		s.emit(evApprovalGranted, event.SeverityInfo, decided.AgentID, decided.RunID, nil, data)
 	} else {
 		s.emit(evApprovalDenied, event.SeverityHigh, decided.AgentID, decided.RunID, nil, data)
@@ -1406,6 +1491,7 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request, pr
 		ApprovalID:    decided.ApprovalID,
 		Decision:      decided.Decision,
 		ApprovalToken: token,
+		Grant:         kept,
 	})
 }
 
@@ -1427,6 +1513,9 @@ type approvalDTO struct {
 	Decision       string         `json:"decision,omitempty"`
 	Pending        bool           `json:"pending"`
 	Context        map[string]any `json:"context,omitempty"`
+	// Grant is what became of a grant wardryx kept for the retry of its call:
+	// waiting, redeemed, cancelled or expired. Absent when none was kept (invariant 59).
+	Grant *grantDTO `json:"grant,omitempty"`
 }
 
 // handleListApprovals lists every approval belonging to the caller's org, and
@@ -1441,12 +1530,29 @@ func (s *Server) handleListApprovals(w http.ResponseWriter, r *http.Request, pri
 		writeInternalError(w, "listing approvals", err)
 		return
 	}
-	out := make([]approvalDTO, 0, len(all))
 	across := s.allow.acrossOrgs(principal)
+	shown := all[:0]
+	var granted []string
 	for _, a := range all {
 		if org, _ := a.Context["org"].(string); org != principal.Org && !across {
 			continue
 		}
+		shown = append(shown, a)
+		if a.Decision == "grant" {
+			granted = append(granted, a.ApprovalID)
+		}
+	}
+	kept, err := s.store.ListGrants(r.Context(), granted)
+	if err != nil {
+		writeInternalError(w, "listing the kept grants", err)
+		return
+	}
+	grants := make(map[string]*grantDTO, len(kept))
+	for _, g := range kept {
+		grants[g.ApprovalID] = grantToDTO(g)
+	}
+	out := make([]approvalDTO, 0, len(shown))
+	for _, a := range shown {
 		dto := approvalDTO{
 			ApprovalID:     a.ApprovalID,
 			AgentID:        a.AgentID,
@@ -1458,6 +1564,7 @@ func (s *Server) handleListApprovals(w http.ResponseWriter, r *http.Request, pri
 			Decision:       a.Decision,
 			Pending:        a.Pending(),
 			Context:        a.Context,
+			Grant:          grants[a.ApprovalID],
 		}
 		if !a.DecidedAt.IsZero() {
 			dto.DecidedAt = a.DecidedAt.UTC().Format(time.RFC3339)

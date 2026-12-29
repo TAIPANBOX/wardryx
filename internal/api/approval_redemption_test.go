@@ -95,6 +95,9 @@ func TestEverySpellingOfAnApprovalTokenRedeemsOnce(t *testing.T) {
 
 func TestTwoApprovalsOfTheSameActionEachRedeemOnce(t *testing.T) {
 	h, _ := v3Harness(t)
+	// Two tokens in hand for one action: with the grant kept for the retry, the
+	// second ask would be the first approval's use (invariant 59).
+	h.srv.SetGrantDelivery(deliveryToken)
 	first := h.grant(t, h.hold(t, costAsk()))
 	second := h.grant(t, h.hold(t, costAsk()))
 	if got := allows(t, h, []string{first, second, first, second}); got != 2 {

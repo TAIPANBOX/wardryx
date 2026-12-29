@@ -21,7 +21,7 @@ ALTER TABLE approvals ADD COLUMN IF NOT EXISTS context_json JSONB NOT NULL DEFAU
 -- row decided before the column existed, and when no text was sent.
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS decided_by_label TEXT;
 
--- The call a hold of the floor is about (approval.PendingKey), which keeps a
+-- The question a held tool call puts to a person (approval.PendingKey), which keeps a
 -- repeated call to one pending row (CLAUDE.md invariant 48). A column of its own
 -- rather than an expression over context_json: a database may already hold
 -- identical pending rows, and an index over them would fail at this line, which is
@@ -54,6 +54,10 @@ CREATE TABLE IF NOT EXISTS approval_redemptions (
     redemption_key TEXT PRIMARY KEY,
     redeemed_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- Who cancelled, on a slot a cancellation claimed (POST /v1/approvals/{id}/cancel-grant);
+-- NULL on a use. The claim and this are one write, so a cancelled grant never reads as a
+-- call that was opened.
+ALTER TABLE approval_redemptions ADD COLUMN IF NOT EXISTS cancelled_by TEXT;
 
 -- The record of accepted DPoP proofs, one row per proof, shared by every
 -- wardryx on this database (CLAUDE.md invariant 44). proof_key is the digest
@@ -98,3 +102,28 @@ CREATE TABLE IF NOT EXISTS approval_previews (
     suite       TEXT NOT NULL,
     expires_at  TIMESTAMPTZ NOT NULL
 );
+
+-- A granted approval kept for delivery at the retry of its call (CLAUDE.md invariant
+-- 59). token is the signed approval token, a live credential for at most ten minutes:
+-- it is set to NULL when it is used at the retry or cancelled, and by a purge within a
+-- minute of its expiry or of a use by hand. It opens one call, for the agent and run
+-- it names, through an enforcement point key that speaks for that agent. The row
+-- itself stays a day more and says what became of the grant.
+--
+-- grant_key names the call (approval.GrantKey). redemption_key is the slot of
+-- approval_redemptions a use of this token claims. state is NULL until the grant is
+-- redeemed at the retry or cancelled. A build from before this table ignores it: after
+-- a rollback, DELETE FROM approval_grants drops tokens nothing would purge.
+CREATE TABLE IF NOT EXISTS approval_grants (
+    approval_id    TEXT PRIMARY KEY,
+    grant_key      TEXT NOT NULL,
+    token          TEXT,
+    redemption_key TEXT NOT NULL,
+    expires_at     TIMESTAMPTZ NOT NULL,
+    state          TEXT,
+    settled_at     TIMESTAMPTZ,
+    settled_by     TEXT
+);
+
+CREATE INDEX IF NOT EXISTS approval_grants_waiting ON approval_grants (grant_key)
+    WHERE token IS NOT NULL;

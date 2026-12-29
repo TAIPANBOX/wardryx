@@ -215,6 +215,10 @@ func runServe(args []string) error {
 	if err != nil {
 		return err
 	}
+	grantDelivery, err := api.ParseGrantDelivery(cfg.GrantDelivery)
+	if err != nil {
+		return err
+	}
 
 	var st store.Store
 	// Set only with a database: an interface holding a nil *Postgres is not nil.
@@ -343,6 +347,7 @@ func runServe(args []string) error {
 	}
 	srv.SetPendingPerAgent(pendingPerAgent)
 	srv.SetHoldTTL(holdTTL)
+	srv.SetGrantDelivery(grantDelivery)
 	srv.SetRecordFailOpen(cfg.RecordFailMode == "open")
 	if warn := recordFailModeWarning(cfg.RecordFailMode); warn != "" {
 		fmt.Fprintln(os.Stderr, warn)
@@ -418,6 +423,15 @@ func runServe(args []string) error {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		go srv.WatchHoldTTL(ctx)
+	}
+
+	// A granted tool call is applied at its repeat, or its token has to be presented;
+	// either way the tokens nobody can use any more are dropped (invariant 59).
+	fmt.Fprintln(os.Stderr, grantDeliveryNotice(grantDelivery, cfg.ApprovalSingleUse))
+	{
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go srv.WatchGrants(ctx)
 	}
 
 	fmt.Fprintf(os.Stderr, "wardryx: serving on http://%s\n", displayAddr(*addr))
@@ -537,6 +551,18 @@ func singleUseInMemoryWarning(singleUse bool, dbDSN string) string {
 		return ""
 	}
 	return "wardryx: approval tokens are single-use (the default; WARDRYX_APPROVAL_SINGLE_USE=false turns reuse back on) with no -db (in-memory approval store): single-use is only enforced within this one process, not across multiple wardryx instances -- pass -db for single-use that holds across a multi-instance deployment"
+}
+
+// grantDeliveryNotice says, once at startup, how a granted tool call reaches its agent
+// under the two settings that decide it (invariant 59).
+func grantDeliveryNotice(delivery string, singleUse bool) string {
+	switch {
+	case delivery == "token":
+		return "wardryx: WARDRYX_GRANT_DELIVERY=token: a granted tool call passes when its approval_token is presented, and no grant is kept"
+	case !singleUse:
+		return "wardryx: WARDRYX_APPROVAL_SINGLE_USE=false: no grant is kept for the retry of its call; a granted tool call passes when its approval_token is presented"
+	}
+	return "wardryx: a granted tool call is kept until its token expires and applied once when the agent repeats the same call (WARDRYX_GRANT_DELIVERY=token keeps none)"
 }
 
 // recordFailModeWarning says, once at startup, that the open record fail mode

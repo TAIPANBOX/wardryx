@@ -1043,6 +1043,77 @@ run_case "hold-closes: a second place closes a hold" fail \
 	"$(py 'edit("internal/api/api.go", "func valueOf(p *string) string {", "func (s *Server) closeQuietly(id string) { _, _ = s.store.DecideApproval(context.Background(), id, \"deny\", \"x\", \"\", time.Now()) }\n\nfunc valueOf(p *string) string {")')" \
 	"none of the three ways a hold is closed"
 
+# Invariant 59: the token of a kept grant.
+run_case "grant-token: a status query selects the token" fail \
+	'./scripts/grant-token-has-one-reader.sh' \
+	"$(py 'edit("internal/store/grants_postgres.go", "SELECT g.approval_id,\n", "SELECT g.approval_id, g.token,\n")')" \
+	"selects the token of approval_grants"
+
+run_case "grant-token: a query returns the whole row" fail \
+	'./scripts/grant-token-has-one-reader.sh' \
+	"$(py 'edit("internal/store/grants_postgres.go", "WHERE approval_id = $1 AND state IS NULL`", "WHERE approval_id = $1 AND state IS NULL RETURNING *`")')" \
+	"selects the token of approval_grants"
+
+run_case "grant-token: the reader gets a limit" fail \
+	'./scripts/grant-token-has-one-reader.sh' \
+	"$(py 'edit("internal/store/grants_postgres.go", "ORDER BY expires_at, approval_id`", "ORDER BY expires_at, approval_id LIMIT 4`")')" \
+	"can hide the grant that fits"
+
+run_case "grant-token: an answer gains a field for it" fail \
+	'./scripts/grant-token-has-one-reader.sh' \
+	"$(py 'edit("internal/api/grants.go", "type grantDTO struct {", "type grantDTO struct {\n\tToken string `json:\"grant_token\"`")')" \
+	"has a field grant_token"
+
+run_case "grant-token: a second handler reads the mailbox" fail \
+	'./scripts/grant-token-has-one-reader.sh' \
+	"$(py 'edit("internal/api/api.go", "func valueOf(p *string) string {", "func (s *Server) peek(k string) { _, _ = s.store.WaitingGrants(context.Background(), k) }\n\nfunc valueOf(p *string) string {")')" \
+	"calls WaitingGrants; only"
+
+run_case "grant-token: the token is logged" fail \
+	'./scripts/grant-token-has-one-reader.sh' \
+	"$(py 'edit("internal/api/grants.go", "could not be settled: %v\", g.ApprovalID, err)", "could not be settled: %v\", g.Token, err)")')" \
+	"in a way this gate does not know"
+
+run_case "grant-token: a grant is kept without asking" fail \
+	'./scripts/grant-token-has-one-reader.sh' \
+	"$(py 'edit("internal/approval/keys.go", "ok && keys.KeepGrants {", "ok || keys.KeepGrants {")')" \
+	"without asking GrantKeyOf and KeepGrants"
+
+run_case "grant-token: a comment that names WaitingGrants" pass \
+	'./scripts/grant-token-has-one-reader.sh' \
+	"$(py 'edit("internal/api/api.go", "func valueOf(p *string) string {", "// The mailbox is read with s.store.WaitingGrants( in one file.\nfunc valueOf(p *string) string {")')"
+
+run_case "grant-token: the API file is gone" fail \
+	'./scripts/grant-token-has-one-reader.sh' \
+	"$(py 'import os; os.remove("internal/api/grants.go")')" \
+	"measured nothing"
+
+run_case "redemption: a handler claims for a cancellation by itself" fail \
+	'./scripts/redemption-has-one-door.sh' \
+	"$(py 'edit("internal/api/grants.go", "s.approvals.Cancel(r.Context(), s.store, token, approverID(principal))", "s.store.TryRedeemAs(r.Context(), approval.RedemptionKey(token), approverID(principal))")')" \
+	"calls TryRedeem"
+
+run_case "hold-closes: a second place grants and keeps" fail \
+	'./scripts/hold-closes-three-ways.sh' \
+	"$(py 'edit("internal/api/api.go", "func valueOf(p *string) string {", "func (s *Server) grantQuietly(id string) { _, _ = s.store.GrantApproval(context.Background(), id, \"x\", \"\", time.Now(), store.Grant{}) }\n\nfunc valueOf(p *string) string {")')" \
+	"none of the three ways a hold is closed"
+
+# The mutant script itself: a test that stopped noticing, a mutant whose text is gone.
+run_case "grant-mutants: a test that stopped noticing" fail \
+	'GRANT_MUTANTS=C09 ./scripts/grant-mutants.sh' \
+	"$(py 'edit("internal/approval/circumstances_test.go", "\"d1\", \"d3\"}}, false}", "\"d1\", \"d2\"}}, true}")')" \
+	"SURVIVED  C09"
+
+run_case "grant-mutants: a mutant whose text is gone" fail \
+	'GRANT_MUTANTS=M15 ./scripts/grant-mutants.sh' \
+	"$(py 'edit("internal/approval/grant.go", "!ok || truncated {", "truncated || !ok {")')" \
+	"BROKEN    M15"
+
+run_case "grant-mutants: a mutant nobody wrote" fail_env \
+	'GRANT_MUTANTS=M99 ./scripts/grant-mutants.sh' \
+	"$(py 'pass')" \
+	"measured nothing"
+
 # Invariant 58: CLAUDE.md lists the invariants, docs/invariants/ holds their text.
 # The planted citation is assembled, so this file never trips the gate it tests.
 run_case "invariants-are-indexed: a text no line of CLAUDE.md names" fail \

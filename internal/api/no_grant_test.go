@@ -428,20 +428,26 @@ func TestAnAnsweredRowFreesItsPlaceUnderTheCap(t *testing.T) {
 	}
 }
 
-// TestWithNoFloorTheQueueIsWhatItWas is the other half of inert: dedup and the cap
-// belong to the floor's holds, and a deployment that has none sees every hold it
-// saw, one row each, however many there are.
-func TestWithNoFloorTheQueueIsWhatItWas(t *testing.T) {
+// TestWithNoFloorThePendingCapIsNotReadAndARepeatIsOneRow: the cap belongs to the
+// floor's holds, and a deployment that has none is asked about every call, however many
+// there are. A repeat of a call already waiting is one row under any rule (invariant
+// 59): until 2026-12-29 it was one row under the floor and a row a repeat otherwise.
+func TestWithNoFloorThePendingCapIsNotReadAndARepeatIsOneRow(t *testing.T) {
 	logged := captureLog(t)
-	h := newSigHarness(t, true, policy.Policy{
-		Name: "must-ask", Target: "agent://*",
-		HoldIfSignal: &policy.SignalRule{Name: "s", Values: []string{"v"}, MinProbability: usd(0), WhenAbsent: policy.WhenAbsentHold},
-	})
+	h := newSigHarness(t, true, mustAskPol())
 	h.srv.SetPendingPerAgent(1)
-	first := h.brokerDecide(t, "fetch_url", `{}`, "")
-	second := h.brokerDecide(t, "fetch_url", `{}`, "")
-	if first.ApprovalID == "" || second.ApprovalID == "" || first.ApprovalID == second.ApprovalID {
-		t.Fatalf("with no floor one call held twice got %q and %q, want two rows as before", first.ApprovalID, second.ApprovalID)
+	first := h.brokerDecide(t, "fetch_url", `{"u":1}`, "")
+	again := h.brokerDecide(t, "fetch_url", `{"u":1}`, "")
+	other := h.brokerDecide(t, "fetch_url", `{"u":2}`, "")
+	otherAgain := h.brokerDecide(t, "fetch_url", `{"u":2}`, "")
+	if first.ApprovalID == "" || first.ApprovalID != again.ApprovalID {
+		t.Fatalf("one call held twice got %q and %q, want one row", first.ApprovalID, again.ApprovalID)
+	}
+	if other.ApprovalID == "" || other.ApprovalID == first.ApprovalID {
+		t.Fatalf("another call past the floor's cap got %q, want a row of its own", other.ApprovalID)
+	}
+	if other.ApprovalID != otherAgain.ApprovalID {
+		t.Fatalf("past the floor's cap one call held twice got %q and %q, want one row", other.ApprovalID, otherAgain.ApprovalID)
 	}
 	if n := countLines(logged.String(), pendingCapLine); n != 0 {
 		t.Fatalf("the pending cap was logged %d time(s) with no floor in force", n)

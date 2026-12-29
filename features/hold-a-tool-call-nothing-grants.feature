@@ -100,10 +100,10 @@ Feature: A tool call of an agent nothing grants is held for a person
   Scenario: a file with neither field is the file it was
     Given a policy file that names neither when_no_grant nor grant_tool
     When it is loaded and decided against
-    Then its policy version is the one it had before the fields, and every sentence and queue behaves as it did
+    Then its policy version is the one it had before the fields, every sentence is what it was, and the floor's cap is not read
     # -> internal/policy:TestAFileWithNeitherFieldKeepsItsPolicyVersion
     # -> internal/pdp:TestWithoutAFloorAGrantAndAnAllowListHoldNothing
-    # -> internal/api:TestWithNoFloorTheQueueIsWhatItWas
+    # -> internal/api:TestWithNoFloorThePendingCapIsNotReadAndARepeatIsOneRow
 
   Scenario: the floor cannot be written or removed through the policy API
     Given a floor in the policy file

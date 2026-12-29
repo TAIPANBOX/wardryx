@@ -9,7 +9,8 @@ import (
 	"fmt"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" database/sql driver
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/TAIPANBOX/wardryx/internal/policy"
 )
@@ -29,23 +30,27 @@ const maxPoolConns = 16
 // database/sql over the pgx stdlib driver, with the schema embedded and
 // applied idempotently on open.
 type Postgres struct {
-	db *sql.DB
+	db     *sql.DB
+	health poolHealth
 }
 
 // OpenPostgres opens dsn, verifies the connection, and applies schema.sql.
 // dsn is a standard Postgres URL or key/value string.
 func OpenPostgres(ctx context.Context, dsn string) (*Postgres, error) {
-	db, err := sql.Open("pgx", dsn)
+	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("store: open postgres: %w", err)
 	}
+	p := &Postgres{}
+	cfg.Tracer = &p.health
+	db := stdlib.OpenDB(*cfg, stdlib.OptionShouldPing(p.health.shouldPing))
+	p.db = db
 	db.SetMaxOpenConns(maxPoolConns)
 	db.SetMaxIdleConns(maxPoolConns)
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("store: ping postgres: %w", err)
 	}
-	p := &Postgres{db: db}
 	if err := p.migrate(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -65,12 +70,13 @@ func (p *Postgres) Close() error { return p.db.Close() }
 
 // Ping is one round trip to the database, on a pooled connection when the
 // pool has one and on a fresh dial when it does not, which is the case that
-// matters: once the database has gone, the pool's dead connections are
-// dropped on their first failure and every later call dials again. The dial,
+// matters: once one connection is found dead, here or by any statement, the
+// others are asked before they are used again (poolHealth). The dial,
 // the wait for a free connection when the pool is at maxPoolConns, and the wait
 // for the server's first bytes all stop at ctx's deadline.
 func (p *Postgres) Ping(ctx context.Context) error {
 	if err := p.db.PingContext(ctx); err != nil {
+		p.health.noteDeath()
 		return fmt.Errorf("store: ping postgres: %w", err)
 	}
 	return nil
@@ -89,6 +95,16 @@ func (p *Postgres) CreateApproval(ctx context.Context, a Approval) error {
 		return fmt.Errorf("store: insert approval %q: %w", a.ApprovalID, err)
 	}
 	return nil
+}
+
+// countSameCall is the query that counts the pending approvals of one call, whatever
+// circumstances each says. Its arguments are placeholders and never values.
+func countSameCall(agent, run, org, digest, chain string) string {
+	return `SELECT count(*) FROM approvals
+	        WHERE agent_id = ` + agent + `::text AND run_id = ` + run + `::text AND decision IS NULL
+	          AND COALESCE(context_json->>'org', '') = ` + org + `::text
+	          AND context_json->'tool_call'->>'digest' = ` + digest + `::text
+	          AND CASE jsonb_typeof(context_json->'on_behalf_of') WHEN 'array' THEN context_json->'on_behalf_of' ELSE '[]'::jsonb END = ` + chain + `::jsonb`
 }
 
 // CreateApprovalOnce writes a in one statement: the partial unique index on
@@ -110,6 +126,15 @@ func (p *Postgres) CreateApprovalOnce(ctx context.Context, a Approval, key strin
 		return Approval{}, PendingCreated, err
 	}
 	org, _ := a.Context["org"].(string)
+	stored, err := deepCopyContext(a.Context)
+	if err != nil {
+		return Approval{}, PendingCreated, err
+	}
+	digest := callDigest(Approval{Context: stored})
+	chain, err := json.Marshal(callChain(Approval{Context: stored}))
+	if err != nil {
+		return Approval{}, PendingCreated, fmt.Errorf("store: insert approval %q: %w", a.ApprovalID, err)
+	}
 	for attempt := 0; attempt < 2; attempt++ {
 		res, err := p.db.ExecContext(ctx,
 			`INSERT INTO approvals (approval_id, agent_id, run_id, requested_at, context_json, pending_key)
@@ -117,9 +142,10 @@ func (p *Postgres) CreateApprovalOnce(ctx context.Context, a Approval, key strin
 			 WHERE (SELECT count(*) FROM approvals
 			        WHERE agent_id = $2::text AND decision IS NULL
 			          AND COALESCE(context_json->>'org', '') = $7::text) < $8::bigint
+			   AND ($9::text = '' OR (`+countSameCall("$2", "$3", "$7", "$9", "$10")+`) < $11::bigint)
 			 ON CONFLICT (agent_id, run_id, pending_key) WHERE decision IS NULL AND pending_key IS NOT NULL
 			 DO NOTHING`,
-			a.ApprovalID, a.AgentID, a.RunID, a.RequestedAt, ctxJSON, key, org, limit)
+			a.ApprovalID, a.AgentID, a.RunID, a.RequestedAt, ctxJSON, key, org, limit, digest, chain, MaxPendingPerCall)
 		if err != nil {
 			return Approval{}, PendingCreated, fmt.Errorf("store: insert approval %q: %w", a.ApprovalID, err)
 		}
@@ -141,6 +167,15 @@ func (p *Postgres) CreateApprovalOnce(ctx context.Context, a Approval, key strin
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return Approval{}, PendingCreated, fmt.Errorf("store: read pending approval: %w", err)
+		}
+	}
+	if digest != "" {
+		var n int
+		if err := p.db.QueryRowContext(ctx, countSameCall("$1", "$2", "$3", "$4", "$5"), a.AgentID, a.RunID, org, digest, chain).Scan(&n); err != nil {
+			return Approval{}, PendingCreated, fmt.Errorf("store: count the pending approvals of a call: %w", err)
+		}
+		if n >= MaxPendingPerCall {
+			return Approval{}, PendingCallFull, nil
 		}
 	}
 	return Approval{}, PendingQueueFull, nil
@@ -207,9 +242,15 @@ func (p *Postgres) ListPendingApprovals(ctx context.Context) ([]Approval, error)
 }
 
 func (p *Postgres) DecideApproval(ctx context.Context, id, decision, decidedBy, label string, decidedAt time.Time) (Approval, error) {
-	// The decision and the deletion of the hold's sealed preview are one
-	// transaction, so no decided hold keeps a preview and no failed decision
-	// loses one (invariant 51).
+	return p.decide(ctx, id, decision, decidedBy, label, decidedAt, nil)
+}
+
+// decide writes a decision and, with keep set, the grant kept for its retry
+// (invariant 59).
+func (p *Postgres) decide(ctx context.Context, id, decision, decidedBy, label string, decidedAt time.Time, keep *Grant) (Approval, error) {
+	// The decision, the deletion of the hold's sealed preview and the kept grant are
+	// one transaction, so no decided hold keeps a preview, no failed decision loses
+	// one (invariant 51), and no grant is kept for a decision that was not written.
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Approval{}, fmt.Errorf("store: decide approval %q: %w", id, err)
@@ -239,6 +280,11 @@ func (p *Postgres) DecideApproval(ctx context.Context, id, decision, decidedBy, 
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM approval_previews WHERE approval_id = $1`, id); err != nil {
 		return Approval{}, fmt.Errorf("store: decide approval %q: delete its preview: %w", id, err)
+	}
+	if keep != nil {
+		if err := keepGrant(ctx, tx, id, *keep); err != nil {
+			return Approval{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return Approval{}, fmt.Errorf("store: decide approval %q: %w", id, err)

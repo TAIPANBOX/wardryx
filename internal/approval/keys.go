@@ -69,6 +69,9 @@ type Keys struct {
 	Signer Signer
 	JWKS   KeySet
 	V2     V2Rule
+	// KeepGrants keeps the token of a grant GrantKeyOf allows in the store, for
+	// delivery at the retry of its call (invariant 59). False keeps none.
+	KeepGrants bool
 }
 
 // VerifyForCall checks token for a request that carries toolCallDigest (or ""
@@ -202,17 +205,26 @@ func DecideWith(ctx context.Context, st store.Store, keys Keys, id, decision, de
 		return store.Approval{}, "", store.ErrAlreadyDecided
 	}
 	tools, cost := toolsFromContext(pre.Context), costFromContext(pre.Context)
-	var tok string
+	var (
+		tok       string
+		expiresAt time.Time
+	)
 	if keys.Signer != nil {
-		tok, err = mintV3(ctx, keys.Signer, claims{AID: pre.ApprovalID, AgentID: pre.AgentID, RunID: pre.RunID,
+		tok, expiresAt, err = mintV3(ctx, keys.Signer, claims{AID: pre.ApprovalID, AgentID: pre.AgentID, RunID: pre.RunID,
 			Tools: sortedCopy(tools), MaxCostUSD: cost, ToolCallDigest: digest}, ttl)
 	} else {
-		tok, _, err = MintApprovalTokenForCall(keys.Secret, pre.AgentID, pre.RunID, tools, cost, digest, ttl)
+		tok, expiresAt, err = MintApprovalTokenForCall(keys.Secret, pre.AgentID, pre.RunID, tools, cost, digest, ttl)
 	}
 	if err != nil {
 		return store.Approval{}, "", err
 	}
-	a, err := st.DecideApproval(ctx, id, decision, decidedBy, label, time.Now().UTC())
+	var a store.Approval
+	if key, ok := GrantKeyOf(pre); ok && keys.KeepGrants {
+		a, err = st.GrantApproval(ctx, id, decidedBy, label, time.Now().UTC(),
+			store.Grant{ApprovalID: id, Key: key, Token: tok, RedemptionKey: RedemptionKey(tok), ExpiresAt: expiresAt})
+	} else {
+		a, err = st.DecideApproval(ctx, id, decision, decidedBy, label, time.Now().UTC())
+	}
 	if err != nil {
 		return store.Approval{}, "", err
 	}
